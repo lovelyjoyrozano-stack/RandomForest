@@ -48,11 +48,42 @@ _NEW_COLUMNS: dict[str, dict[str, str]] = {
     "farms": {
         "area_hectares": "DOUBLE PRECISION",
         "city": "VARCHAR(100)",
+        "crop_type": "VARCHAR(100) NOT NULL DEFAULT 'Rice'",
         "created_at": "TIMESTAMP",
+        "planting_date": "DATE",
     },
-    "climate_readings": {"created_at": "TIMESTAMP"},
+    "climate_readings": {
+        "created_at": "TIMESTAMP",
+        "wind_speed_ms": "DOUBLE PRECISION",
+    },
     "planting_assessments": {"created_at": "TIMESTAMP"},
-    "productivity_records": {"created_at": "TIMESTAMP"},
+    "productivity_records": {"created_at": "TIMESTAMP", "planting_date": "DATE"},
+    "yield_prediction_history": {
+        "planting_date": "DATE",
+        "readings_used": "INTEGER",
+        "climate_days_used": "INTEGER",
+        "rainfall_days_used": "INTEGER",
+        "climate_observation_start": "TIMESTAMP",
+        "climate_observation_end": "TIMESTAMP",
+        "range_low_total_sacks": "DOUBLE PRECISION",
+        "range_high_total_sacks": "DOUBLE PRECISION",
+        "yield_model_version": "VARCHAR(64)",
+        "yield_model_training_records": "INTEGER",
+        "yield_model_source": "VARCHAR(32)",
+        "predicted_duration_days": "INTEGER",
+        "estimated_harvest_date": "DATE",
+        "harvest_duration_status": "VARCHAR(32)",
+        "harvest_duration_model_version": "VARCHAR(64)",
+        "harvest_duration_training_records": "INTEGER",
+        "next_predicted_sacks_per_hectare": "DOUBLE PRECISION",
+        "next_predicted_total_sacks": "DOUBLE PRECISION",
+        "next_predicted_duration_days": "INTEGER",
+        "next_planting_date": "DATE",
+        "next_harvest_date": "DATE",
+        "next_season_climate_basis": "VARCHAR(64)",
+        "next_climate_source_harvest_date": "DATE",
+        "next_planting_basis": "VARCHAR(64)",
+    },
 }
 
 
@@ -96,3 +127,4 @@ def _verify_primary_keys(inspector) -> None:
 def check_connection() -> None:
     with engine.connect() as conn:
         conn.execute(text("SELECT 1"))
+

@@ -21,9 +21,11 @@ CREATE TABLE farms (
 	farmer_id INTEGER NOT NULL, 
 	farm_code VARCHAR(50) NOT NULL, 
 	farm_name VARCHAR(150) NOT NULL, 
+	crop_type VARCHAR(100) NOT NULL DEFAULT 'Rice',
 	location VARCHAR(255) NOT NULL, 
 	status VARCHAR(20) NOT NULL, 
 	area_hectares FLOAT, 
+	planting_date DATE,
 	city VARCHAR(100), 
 	created_at TIMESTAMP WITHOUT TIME ZONE, 
 	PRIMARY KEY (farm_id), 
@@ -39,6 +41,7 @@ CREATE TABLE climate_readings (
 	temperature FLOAT NOT NULL, 
 	rainfall FLOAT NOT NULL, 
 	humidity FLOAT NOT NULL, 
+	wind_speed_ms FLOAT, 
 	weather_condition VARCHAR(100), 
 	rain_probability FLOAT NOT NULL, 
 	created_at TIMESTAMP WITHOUT TIME ZONE, 
@@ -56,6 +59,7 @@ CREATE TABLE productivity_records (
 	sold_sacks INTEGER NOT NULL, 
 	price_per_sack NUMERIC(12, 2) NOT NULL, 
 	production_cost NUMERIC(14, 2) NOT NULL, 
+	planting_date DATE,
 	harvest_date DATE NOT NULL, 
 	created_at TIMESTAMP WITHOUT TIME ZONE, 
 	PRIMARY KEY (record_id), 
@@ -63,6 +67,76 @@ CREATE TABLE productivity_records (
 );
 
 CREATE INDEX ix_productivity_farm_date ON productivity_records (farm_id, harvest_date);
+
+CREATE TABLE IF NOT EXISTS yield_prediction_history (
+    prediction_id SERIAL PRIMARY KEY,
+    user_id INTEGER NOT NULL REFERENCES users(user_id) ON DELETE CASCADE,
+    farm_id INTEGER NOT NULL REFERENCES farms(farm_id) ON DELETE CASCADE,
+    crop_type VARCHAR(100) NOT NULL,
+    area_hectares DOUBLE PRECISION NOT NULL,
+    temperature DOUBLE PRECISION NOT NULL,
+    rainfall DOUBLE PRECISION NOT NULL,
+    humidity DOUBLE PRECISION NOT NULL,
+    readings_used INTEGER,
+    climate_days_used INTEGER,
+    rainfall_days_used INTEGER,
+    climate_observation_start TIMESTAMP WITHOUT TIME ZONE,
+    climate_observation_end TIMESTAMP WITHOUT TIME ZONE,
+    predicted_sacks_per_hectare DOUBLE PRECISION NOT NULL,
+    predicted_total_sacks DOUBLE PRECISION NOT NULL,
+    range_low_total_sacks DOUBLE PRECISION,
+    range_high_total_sacks DOUBLE PRECISION,
+    yield_model_version VARCHAR(64),
+    yield_model_training_records INTEGER,
+    yield_model_source VARCHAR(32),
+    price_per_sack DOUBLE PRECISION,
+    production_cost DOUBLE PRECISION,
+    projected_profit DOUBLE PRECISION,
+    planting_date DATE,
+    predicted_duration_days INTEGER,
+    estimated_harvest_date DATE,
+    harvest_duration_status VARCHAR(32),
+    harvest_duration_model_version VARCHAR(64),
+    harvest_duration_training_records INTEGER,
+    next_predicted_sacks_per_hectare DOUBLE PRECISION,
+    next_predicted_total_sacks DOUBLE PRECISION,
+    next_predicted_duration_days INTEGER,
+    next_planting_date DATE,
+    next_harvest_date DATE,
+    next_season_climate_basis VARCHAR(64),
+    next_climate_source_harvest_date DATE,
+    next_planting_basis VARCHAR(64),
+    created_at TIMESTAMP WITHOUT TIME ZONE NOT NULL
+);
+CREATE INDEX IF NOT EXISTS ix_yield_prediction_history_user_id ON yield_prediction_history(user_id);
+CREATE INDEX IF NOT EXISTS ix_yield_prediction_history_farm_id ON yield_prediction_history(farm_id);
+
+-- Additive migration for actual planting dates and saved ML forecast outputs.
+-- Existing harvest and prediction rows are preserved; old dates remain NULL.
+ALTER TABLE productivity_records ADD COLUMN IF NOT EXISTS planting_date DATE;
+ALTER TABLE yield_prediction_history ADD COLUMN IF NOT EXISTS predicted_duration_days INTEGER;
+ALTER TABLE yield_prediction_history ADD COLUMN IF NOT EXISTS estimated_harvest_date DATE;
+ALTER TABLE yield_prediction_history ADD COLUMN IF NOT EXISTS harvest_duration_status VARCHAR(32);
+ALTER TABLE yield_prediction_history ADD COLUMN IF NOT EXISTS harvest_duration_model_version VARCHAR(64);
+ALTER TABLE yield_prediction_history ADD COLUMN IF NOT EXISTS harvest_duration_training_records INTEGER;
+ALTER TABLE yield_prediction_history ADD COLUMN IF NOT EXISTS range_low_total_sacks DOUBLE PRECISION;
+ALTER TABLE yield_prediction_history ADD COLUMN IF NOT EXISTS range_high_total_sacks DOUBLE PRECISION;
+ALTER TABLE yield_prediction_history ADD COLUMN IF NOT EXISTS yield_model_version VARCHAR(64);
+ALTER TABLE yield_prediction_history ADD COLUMN IF NOT EXISTS yield_model_training_records INTEGER;
+ALTER TABLE yield_prediction_history ADD COLUMN IF NOT EXISTS yield_model_source VARCHAR(32);
+ALTER TABLE yield_prediction_history ADD COLUMN IF NOT EXISTS readings_used INTEGER;
+ALTER TABLE yield_prediction_history ADD COLUMN IF NOT EXISTS climate_days_used INTEGER;
+ALTER TABLE yield_prediction_history ADD COLUMN IF NOT EXISTS rainfall_days_used INTEGER;
+ALTER TABLE yield_prediction_history ADD COLUMN IF NOT EXISTS climate_observation_start TIMESTAMP WITHOUT TIME ZONE;
+ALTER TABLE yield_prediction_history ADD COLUMN IF NOT EXISTS climate_observation_end TIMESTAMP WITHOUT TIME ZONE;
+ALTER TABLE yield_prediction_history ADD COLUMN IF NOT EXISTS next_predicted_sacks_per_hectare DOUBLE PRECISION;
+ALTER TABLE yield_prediction_history ADD COLUMN IF NOT EXISTS next_predicted_total_sacks DOUBLE PRECISION;
+ALTER TABLE yield_prediction_history ADD COLUMN IF NOT EXISTS next_predicted_duration_days INTEGER;
+ALTER TABLE yield_prediction_history ADD COLUMN IF NOT EXISTS next_planting_date DATE;
+ALTER TABLE yield_prediction_history ADD COLUMN IF NOT EXISTS next_harvest_date DATE;
+ALTER TABLE yield_prediction_history ADD COLUMN IF NOT EXISTS next_season_climate_basis VARCHAR(64);
+ALTER TABLE yield_prediction_history ADD COLUMN IF NOT EXISTS next_climate_source_harvest_date DATE;
+ALTER TABLE yield_prediction_history ADD COLUMN IF NOT EXISTS next_planting_basis VARCHAR(64);
 
 CREATE TABLE planting_assessments (
 	assessment_id SERIAL NOT NULL, 

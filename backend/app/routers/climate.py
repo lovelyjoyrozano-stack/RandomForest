@@ -1,13 +1,13 @@
 from datetime import timedelta
 
-from fastapi import APIRouter, Depends, Query
-from sqlalchemy import select
+from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from ..config import get_settings
 from ..database import get_db
 from ..deps import get_owned_farm
-from ..models import ClimateReading, PlantingAssessment, User, utcnow
+from ..models import ClimateReading, Farm, PlantingAssessment, User, utcnow
 from ..schemas import ClimateInput
 from ..security import get_current_user
 from ..services import advisor, weather
@@ -18,10 +18,60 @@ router = APIRouter(tags=["Climate"])
 SAVE_INTERVAL = timedelta(minutes=30)
 
 
-def _save(db: Session, farm_id: int, *, temperature, rainfall, humidity, condition, pop, status, reason) -> int:
+def _farm_weather_city(farm: Farm) -> str:
+    city = (farm.city or "").strip()
+    if city:
+        return city
+
+    location = (farm.location or "").strip()
+    location_parts = [part.strip() for part in location.split(",") if part.strip()]
+    if len(location_parts) > 1:
+        return location_parts[-1]
+    if location:
+        return location
+    return get_settings().default_city
+
+
+def _farm_history_location(farm: Farm) -> str:
+    location = (farm.location or "").strip()
+    barangay = (farm.barangay or "").strip()
+    city = (farm.city or "").strip()
+    parts = [part.strip() for part in location.split(",") if part.strip()]
+
+    if not barangay and parts:
+        barangay = parts[0]
+    if not city and len(parts) > 1:
+        city = parts[-1]
+
+    if barangay and city:
+        if barangay.casefold() in location.casefold() and city.casefold() in location.casefold():
+            return location
+        if city.casefold() not in barangay.casefold():
+            return f"{barangay}, {city}"
+    return location or city or barangay or "Location unavailable"
+
+
+def _save(
+    db: Session,
+    farm_id: int,
+    *,
+    temperature,
+    rainfall,
+    humidity,
+    condition,
+    pop,
+    status,
+    reason,
+    wind_speed_ms=None,
+) -> int:
     reading = ClimateReading(
-        farm_id=farm_id, temperature=round(temperature, 2), rainfall=round(rainfall, 2),
-        humidity=round(humidity, 2), weather_condition=condition, rain_probability=round(pop, 2),
+        farm_id=farm_id,
+        temperature=temperature,
+        rainfall=rainfall,
+        humidity=humidity,
+        wind_speed_ms=wind_speed_ms,
+        weather_condition=condition,
+        rain_probability=pop,
     )
     db.add(reading)
     db.flush()
@@ -41,7 +91,7 @@ def weather_forecast(
 ):
     if farm_id is not None:
         farm = get_owned_farm(farm_id, db, user)
-        selected_city = city or farm.city or get_settings().default_city
+        selected_city = city or _farm_weather_city(farm)
         summary = weather.get_summary(
             selected_city,
             farm.latitude,
@@ -65,24 +115,31 @@ def current_weather(
     user: User = Depends(get_current_user),
 ):
     farm = get_owned_farm(farm_id, db, user)
-    selected_city = city or farm.city or get_settings().default_city
+    selected_city = city or _farm_weather_city(farm)
 
-    return weather.get_current_weather(
+    result = dict(weather.get_current_weather(
         selected_city,
         farm.latitude,
-        
         farm.longitude,
-    )
+    ))
+    result["farm_location"] = _farm_history_location(farm)
+    return result
 
 @router.get("/climate/planting-advice")
 def planting_advice(
     farm_id: int = Query(..., gt=0),
+    save_reading: bool = Query(default=True),
     city: str | None = Query(default=None, min_length=1, max_length=100),
+    current_temperature: float | None = Query(default=None),
+    current_humidity: float | None = Query(default=None),
+    current_rainfall: float | None = Query(default=None),
+    current_condition: str | None = Query(default=None),
+    current_main: str | None = Query(default=None),
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ):
     farm = get_owned_farm(farm_id, db, user)
-    selected_city = city or farm.city or get_settings().default_city
+    selected_city = city or _farm_weather_city(farm)
 
     latitude = farm.latitude
     longitude = farm.longitude
@@ -90,15 +147,31 @@ def planting_advice(
     # Get 24-hour forecast
     s = weather.get_summary(selected_city, latitude, longitude)
 
-    # Get current weather
-    try:
-        cur = weather.get_current_weather(
-            selected_city,
-            latitude,
-            longitude,
-        )
-    except weather.WeatherError:
-        cur = {}
+    # Reuse the current reading already fetched by Climate Monitoring when
+    # supplied. Other existing callers continue to fetch current weather here.
+    if all(value is not None for value in (
+        current_temperature,
+        current_humidity,
+        current_rainfall,
+        current_condition,
+        current_main,
+    )):
+        cur = {
+            "temperature_celsius": current_temperature,
+            "humidity_percent": current_humidity,
+            "rainfall_mm": current_rainfall,
+            "weather_condition": current_condition,
+            "weather_main": current_main,
+        }
+    else:
+        try:
+            cur = weather.get_current_weather(
+                selected_city,
+                latitude,
+                longitude,
+            )
+        except weather.WeatherError:
+            cur = {}
 
     def _num(v, default):
         return float(v) if isinstance(v, (int, float)) else default
@@ -181,15 +254,18 @@ def planting_advice(
         has_thunderstorm=has_thunderstorm,
     )
 
-    # Check latest saved reading to avoid duplicate records
-    latest = db.scalar(
-        select(ClimateReading)
-        .where(ClimateReading.farm_id == farm.farm_id)
-        .order_by(ClimateReading.reading_id.desc())
-        .limit(1)
-    )
+    # Climate Monitoring can save the exact current conditions separately;
+    # other callers retain the existing interval-based automatic save.
+    latest = None
+    if save_reading:
+        latest = db.scalar(
+            select(ClimateReading)
+            .where(ClimateReading.farm_id == farm.farm_id)
+            .order_by(ClimateReading.reading_id.desc())
+            .limit(1)
+        )
 
-    saved = (
+    saved = save_reading and (
         latest is None
         or latest.created_at is None
         or utcnow() - latest.created_at >= SAVE_INTERVAL
@@ -200,19 +276,20 @@ def planting_advice(
             db,
             farm.farm_id,
             temperature=current_temperature,
-            rainfall=forecast_rainfall,
+            rainfall=current_rainfall,
             humidity=current_humidity,
             condition=condition,
             pop=rain_probability,
             status=status,
             reason=reason,
+            wind_speed_ms=cur.get("wind_speed_ms"),
         )
     else:
-        reading_id = latest.reading_id
+        reading_id = latest.reading_id if latest is not None else None
 
     return {
         "message": "Planting advice generated."
-        + (" Saved." if saved else " (Recently saved; not duplicated.)"),
+        + (" Saved." if saved else " (Recently saved; not duplicated.)" if save_reading else ""),
         "saved": saved,
         "farm_id": farm.farm_id,
         "city": s.city,
@@ -263,17 +340,25 @@ def assess_climate(
     """Manual assessment from readings the farmer types in (e.g. own rain gauge)."""
     farm = get_owned_farm(data.farm_id, db, user)
     status, reason = advisor.assess_planting(
-        data.temperature, data.rainfall, data.rain_probability,
+        current_temperature=data.temperature,
+        forecast_temperature=data.temperature,
+        current_rainfall=data.rainfall,
+        forecast_rainfall=data.rainfall,
+        rain_probability=data.rain_probability,
         has_thunderstorm="thunderstorm" in data.weather_condition.lower(),
     )
     reading_id = _save(
         db, farm.farm_id, temperature=data.temperature, rainfall=data.rainfall,
         humidity=data.humidity, condition=data.weather_condition,
         pop=data.rain_probability, status=status, reason=reason,
+        wind_speed_ms=data.wind_speed_ms,
     )
+    reading = db.get(ClimateReading, reading_id)
     return {
         "message": "Climate assessment saved successfully",
         "reading_id": reading_id, "farm_id": farm.farm_id,
+        "created_at": reading.created_at.isoformat() if reading and reading.created_at else None,
+        "farm_location": _farm_history_location(farm),
         "planting_status": status, "reason": reason,
     }
 
@@ -297,11 +382,102 @@ def climate_history(
         "readings": [
             {
                 "reading_id": r.reading_id,
+                "farm_location": _farm_history_location(farm),
                 "created_at": r.created_at.isoformat() if r.created_at else None,
                 "temperature": r.temperature, "rainfall": r.rainfall, "humidity": r.humidity,
+                "wind_speed_ms": r.wind_speed_ms,
                 "weather_condition": r.weather_condition,
                 "rain_probability": r.rain_probability, "planting_status": status,
             }
             for r, status in rows
         ],
+    }
+
+
+@router.get("/climate/recent")
+def recent_climate_readings(
+    farm_id: int = Query(..., gt=0),
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    """Recent-screen feed only; expired rows remain in climate_readings."""
+    farm = get_owned_farm(farm_id, db, user)
+    now = utcnow()
+    cutoff = now - timedelta(hours=24)
+    rows = db.execute(
+        select(ClimateReading, PlantingAssessment.planting_status)
+        .outerjoin(PlantingAssessment, PlantingAssessment.reading_id == ClimateReading.reading_id)
+        .where(
+            ClimateReading.farm_id == farm.farm_id,
+            ClimateReading.created_at >= cutoff,
+            ClimateReading.created_at <= now,
+        )
+        .order_by(ClimateReading.created_at.desc(), ClimateReading.reading_id.desc())
+    ).all()
+    return {
+        "farm_id": farm.farm_id,
+        "readings": [
+            {
+                "reading_id": r.reading_id,
+                "farm_location": _farm_history_location(farm),
+                "created_at": r.created_at.isoformat() if r.created_at else None,
+                "temperature": r.temperature,
+                "rainfall": r.rainfall,
+                "humidity": r.humidity,
+                "wind_speed_ms": r.wind_speed_ms,
+                "weather_condition": r.weather_condition,
+                "rain_probability": r.rain_probability,
+                "planting_status": status,
+            }
+            for r, status in rows
+        ],
+    }
+
+
+@router.delete("/climate/history/{reading_id}")
+def delete_climate_history(
+    reading_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    reading = db.get(ClimateReading, reading_id)
+    if reading is None:
+        raise HTTPException(status_code=404, detail="Weather record not found.")
+
+    farm = get_owned_farm(reading.farm_id, db, user)
+    if farm.farmer_id != user.user_id:
+        raise HTTPException(status_code=404, detail="Weather record not found.")
+
+    db.execute(
+        delete(PlantingAssessment).where(
+            PlantingAssessment.reading_id == reading_id
+        )
+    )
+    db.delete(reading)
+    db.commit()
+    return {"message": "Weather record deleted.", "reading_id": reading_id}
+
+
+@router.delete("/climate/history/farm/{farm_id}")
+def delete_all_climate_history(
+    farm_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    farm = get_owned_farm(farm_id, db, user)
+    if farm.farmer_id != user.user_id:
+        raise HTTPException(status_code=404, detail="Farm not found.")
+
+    db.execute(
+        delete(PlantingAssessment).where(
+            PlantingAssessment.farm_id == farm.farm_id
+        )
+    )
+    result = db.execute(
+        delete(ClimateReading).where(ClimateReading.farm_id == farm.farm_id)
+    )
+    db.commit()
+    return {
+        "message": "Weather history deleted.",
+        "deleted_count": result.rowcount or 0,
     }

@@ -38,9 +38,12 @@ def fresh_db():
     login_throttle._failures.clear()
     weather.clear_cache()
     model = Path(os.environ["MODEL_PATH"])
+    duration_model = model.with_name("harvest_duration_rf.joblib")
     model.unlink(missing_ok=True)
+    duration_model.unlink(missing_ok=True)
     yield
     model.unlink(missing_ok=True)
+    duration_model.unlink(missing_ok=True)
 
 
 @pytest.fixture

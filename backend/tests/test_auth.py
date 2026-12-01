@@ -13,6 +13,30 @@ def test_register_login_me(client):
     assert "password" not in me.json()
 
 
+def test_profile_read_and_update_is_authenticated(client, auth):
+    profile = client.get("/me/profile", headers=auth)
+    assert profile.status_code == 200
+    assert profile.json()["full_name"] == "Juan Dela Cruz"
+    assert profile.json()["username"] == "juan"
+    assert profile.json()["email"] == "juan@example.com"
+    assert profile.json()["created_at"] is not None
+
+    updated = client.patch(
+        "/me/profile",
+        headers=auth,
+        json={"full_name": "Juan Updated"},
+    )
+    assert updated.status_code == 200
+    assert updated.json()["full_name"] == "Juan Updated"
+    assert updated.json()["username"] == "juan"
+    assert updated.json()["email"] == "juan@example.com"
+
+    assert client.get("/me/profile").status_code == 401
+    assert client.patch(
+        "/me/profile", headers=auth, json={"full_name": " "}
+    ).status_code == 422
+
+
 def test_password_is_hashed(client, db):
     register_and_login(client)
     stored = db.scalar(select(User.password))

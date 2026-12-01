@@ -1,10 +1,19 @@
 """Request/response models."""
-from datetime import date, datetime
+from datetime import date, datetime, timedelta, timezone
 import re
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from .security import MAX_PASSWORD_BYTES
+
+
+def _validate_planting_date(value: date | None) -> date | None:
+    manila_today = datetime.now(timezone.utc).astimezone(
+        timezone(timedelta(hours=8))
+    ).date()
+    if value is not None and value > manila_today:
+        raise ValueError("Planting date cannot be in the future.")
+    return value
 
 
 # -------------------------------------------------------------------- auth
@@ -59,6 +68,27 @@ class ForgotPasswordIn(BaseModel):
         return v
 
 
+class VerifyPasswordOTPIn(BaseModel):
+    email: str = Field(min_length=5, max_length=254)
+    otp: str = Field(min_length=6, max_length=6)
+
+    @field_validator("email")
+    @classmethod
+    def _email(cls, v: str) -> str:
+        v = v.strip().lower()
+        if not re.fullmatch(r"[^\s@]+@[^\s@]+\.[^\s@]+", v):
+            raise ValueError("enter a valid email address")
+        return v
+
+    @field_validator("otp")
+    @classmethod
+    def _valid_otp(cls, v: str) -> str:
+        if not re.fullmatch(r"\d{6}", v):
+            raise ValueError("OTP must contain exactly 6 digits")
+        return v
+
+
+
 class ResetPasswordIn(BaseModel):
     token: str = Field(min_length=32, max_length=256)
     password: str = Field(min_length=8, max_length=72)
@@ -66,11 +96,20 @@ class ResetPasswordIn(BaseModel):
     @field_validator("password")
     @classmethod
     def _strong_password(cls, v: str) -> str:
-        if len(v.encode("utf-8")) > MAX_PASSWORD_BYTES or len(v) < 8 or not re.search(r"[A-Z]", v) or not re.search(r"[a-z]", v) or not re.search(r"[0-9]", v) or not re.search(r"[^A-Za-z0-9]", v):
-            raise ValueError("Password must be at least 8 characters and include uppercase, lowercase, number, and special character.")
+        if (
+            len(v.encode("utf-8")) > MAX_PASSWORD_BYTES
+            or len(v) < 8
+            or not re.search(r"[A-Z]", v)
+            or not re.search(r"[a-z]", v)
+            or not re.search(r"[0-9]", v)
+            or not re.search(r"[^A-Za-z0-9]", v)
+        ):
+            raise ValueError(
+                "Password must be at least 8 characters and include "
+                "uppercase, lowercase, number, and special character."
+            )
         return v
-
-
+    
 class LoginIn(BaseModel):
     username: str = Field(min_length=1, max_length=50)
     password: str = Field(min_length=1, max_length=200)
@@ -84,6 +123,22 @@ class UserOut(BaseModel):
     username: str
     role: str
     email: str | None = None
+
+
+class UserProfileOut(UserOut):
+    created_at: datetime | None = None
+
+
+class ProfileUpdate(BaseModel):
+    full_name: str = Field(min_length=2, max_length=150)
+
+    @field_validator("full_name")
+    @classmethod
+    def _profile_name(cls, value: str) -> str:
+        value = value.strip()
+        if len(value) < 2:
+            raise ValueError("Full name must contain at least 2 characters.")
+        return value
 
 
 class TokenOut(BaseModel):
@@ -101,8 +156,15 @@ class FarmCreate(BaseModel):
     location: str = Field(min_length=1, max_length=255)
     area_hectares: float | None = Field(default=None, gt=0, le=100000)
     city: str | None = Field(default=None, min_length=1, max_length=100)
+    crop_type: str = Field(default="Rice", min_length=1, max_length=100)
+    planting_date: date | None = None
 
-    @field_validator("farm_code", "farm_name", "location", "city")
+    @field_validator("planting_date")
+    @classmethod
+    def _planting_date_not_future(cls, value: date | None) -> date | None:
+        return _validate_planting_date(value)
+
+    @field_validator("farm_code", "farm_name", "location", "city", "crop_type")
     @classmethod
     def _strip(cls, v):
         return v.strip() if isinstance(v, str) else v
@@ -113,7 +175,19 @@ class FarmUpdate(BaseModel):
     location: str | None = Field(default=None, min_length=1, max_length=255)
     area_hectares: float | None = Field(default=None, gt=0, le=100000)
     city: str | None = Field(default=None, min_length=1, max_length=100)
+    crop_type: str | None = Field(default=None, min_length=1, max_length=100)
+    planting_date: date | None = None
     status: str | None = Field(default=None, pattern="^(Active|Inactive)$")
+
+    @field_validator("planting_date")
+    @classmethod
+    def _planting_date_not_future(cls, value: date | None) -> date | None:
+        return _validate_planting_date(value)
+
+    @field_validator("crop_type")
+    @classmethod
+    def _strip_crop(cls, v):
+        return v.strip() if isinstance(v, str) else v
 
 
 class FarmOut(BaseModel):
@@ -126,15 +200,18 @@ class FarmOut(BaseModel):
     status: str
     area_hectares: float | None = None
     city: str | None = None
+    crop_type: str = "Rice"
+    planting_date: date | None = None
     latitude: float | None = None
     longitude: float | None = None
-
+    
 # ----------------------------------------------------------------- climate
 class ClimateInput(BaseModel):
     farm_id: int = Field(gt=0)
     temperature: float = Field(ge=-20, le=60)
     rainfall: float = Field(ge=0, le=2000)
     humidity: float = Field(ge=0, le=100)
+    wind_speed_ms: float | None = Field(default=None, ge=0)
     weather_condition: str = Field(default="Unknown", max_length=100)
     rain_probability: float = Field(default=0, ge=0, le=100)
 
@@ -147,6 +224,7 @@ class ProductivityInput(BaseModel):
     sold_sacks: int = Field(ge=0, le=10_000_000)
     price_per_sack: float = Field(ge=0, le=1_000_000)
     production_cost: float = Field(ge=0, le=1_000_000_000)
+    planting_date: date | None = None
     harvest_date: date
 
     @field_validator("crop_name")
@@ -163,3 +241,9 @@ class ProductivityInput(BaseModel):
         if v > date.today():
             raise ValueError("harvest date cannot be in the future")
         return v
+
+    @model_validator(mode="after")
+    def _planting_before_harvest(self):
+        if self.planting_date is not None and self.planting_date >= self.harvest_date:
+            raise ValueError("planting date must be before harvest date")
+        return self

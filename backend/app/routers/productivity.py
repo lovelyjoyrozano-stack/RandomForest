@@ -1,14 +1,14 @@
 from collections import defaultdict
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from ..database import get_db
 from ..deps import get_owned_farm
-from ..models import Farm, ProductivityRecord, User
+from ..models import Farm, ProductivityRecord, User, utc_isoformat, utcnow
 from ..schemas import ProductivityInput
-from ..security import get_current_user, is_admin
+from ..security import get_current_user
 from ..services.advisor import evaluate_harvest
 
 router = APIRouter(prefix="/productivity", tags=["Crop productivity"])
@@ -27,7 +27,8 @@ def record_out(r: ProductivityRecord, area: float | None) -> dict:
         "price_per_sack": float(r.price_per_sack),
         "production_cost": float(r.production_cost),
         "harvest_date": r.harvest_date.isoformat(),
-        "created_at": r.created_at.isoformat() if r.created_at else None,
+        "planting_date": r.planting_date.isoformat() if r.planting_date else None,
+        "created_at": utc_isoformat(r.created_at),
         "total_sales": sales,
         "estimated_profit": profit,
         "performance_status": status,
@@ -46,7 +47,7 @@ def evaluate_productivity(
         raise HTTPException(status_code=400, detail="Sold sacks cannot exceed harvested sacks.")
     farm = get_owned_farm(data.farm_id, db, user)
 
-    record = ProductivityRecord(**data.model_dump())
+    record = ProductivityRecord(**data.model_dump(), created_at=utcnow())
     db.add(record)
     db.commit()
     db.refresh(record)
@@ -79,11 +80,33 @@ def delete_record(
 ):
     record = db.get(ProductivityRecord, record_id)
     farm = db.get(Farm, record.farm_id) if record else None
-    if record is None or farm is None or (farm.farmer_id != user.user_id and not is_admin(user)):
+    if record is None or farm is None or farm.farmer_id != user.user_id:
         raise HTTPException(status_code=404, detail="Record not found.")
     db.delete(record)
     db.commit()
     return {"message": "Record deleted."}
+
+
+@router.delete("/records/farm/{farm_id}")
+def delete_all_records(
+    farm_id: int,
+    db: Session = Depends(get_db),
+    user: User = Depends(get_current_user),
+):
+    farm = get_owned_farm(farm_id, db, user)
+    if farm.farmer_id != user.user_id:
+        raise HTTPException(status_code=404, detail="Farm not found.")
+
+    result = db.execute(
+        delete(ProductivityRecord).where(
+            ProductivityRecord.farm_id == farm.farm_id
+        )
+    )
+    db.commit()
+    return {
+        "message": "Productivity history deleted.",
+        "deleted_count": result.rowcount or 0,
+    }
 
 
 @router.get("/summary")

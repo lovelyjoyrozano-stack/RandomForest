@@ -13,6 +13,16 @@ def utcnow() -> datetime:
     return datetime.now(timezone.utc).replace(tzinfo=None)
 
 
+def utc_isoformat(value: datetime | None) -> str | None:
+    if value is None:
+        return None
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=timezone.utc)
+    else:
+        value = value.astimezone(timezone.utc)
+    return value.isoformat().replace("+00:00", "Z")
+
+
 class User(Base):
     __tablename__ = "users"
 
@@ -34,6 +44,7 @@ class Farm(Base):
     farmer_id: Mapped[int] = mapped_column(ForeignKey("users.user_id"), index=True)
     farm_code: Mapped[str] = mapped_column(String(50), unique=True)
     farm_name: Mapped[str] = mapped_column(String(150))
+    crop_type: Mapped[str] = mapped_column(String(100), nullable=False, default="Rice")
     location: Mapped[str] = mapped_column(String(255))
     barangay: Mapped[str | None] = mapped_column(String(100), nullable=True)
     status: Mapped[str] = mapped_column(String(20), default="Active")
@@ -41,6 +52,7 @@ class Farm(Base):
     city: Mapped[str | None] = mapped_column(String(100), nullable=True)
     latitude: Mapped[float | None] = mapped_column(Float, nullable=True)
     longitude: Mapped[float | None] = mapped_column(Float, nullable=True)
+    planting_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     created_at: Mapped[datetime | None] = mapped_column(DateTime, default=utcnow)
 
     farmer: Mapped[User] = relationship(back_populates="farms")
@@ -54,6 +66,7 @@ class ClimateReading(Base):
     temperature: Mapped[float] = mapped_column(Float)
     rainfall: Mapped[float] = mapped_column(Float, default=0)
     humidity: Mapped[float] = mapped_column(Float)
+    wind_speed_ms: Mapped[float | None] = mapped_column(Float, nullable=True)
     weather_condition: Mapped[str | None] = mapped_column(String(100), default="Unknown")
     rain_probability: Mapped[float] = mapped_column(Float, default=0)
     created_at: Mapped[datetime | None] = mapped_column(DateTime, default=utcnow)
@@ -81,6 +94,7 @@ class ProductivityRecord(Base):
     sold_sacks: Mapped[int] = mapped_column(Integer)
     price_per_sack: Mapped[float] = mapped_column(Numeric(12, 2, asdecimal=False))
     production_cost: Mapped[float] = mapped_column(Numeric(14, 2, asdecimal=False))
+    planting_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     harvest_date: Mapped[date] = mapped_column(Date)
     created_at: Mapped[datetime | None] = mapped_column(DateTime, default=utcnow)
 
@@ -93,3 +107,55 @@ class PasswordResetToken(Base):
     expires_at: Mapped[datetime] = mapped_column(DateTime, nullable=False)
     used: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
+    attempts: Mapped[int] = mapped_column(
+    Integer,
+    default=0,
+    nullable=False,
+)
+class YieldPredictionHistory(Base):
+    __tablename__ = "yield_prediction_history"
+
+    prediction_id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    user_id: Mapped[int] = mapped_column(
+        ForeignKey("users.user_id", ondelete="CASCADE"), index=True
+    )
+    farm_id: Mapped[int] = mapped_column(
+        ForeignKey("farms.farm_id", ondelete="CASCADE"), index=True
+    )
+    crop_type: Mapped[str] = mapped_column(String(100))
+    area_hectares: Mapped[float] = mapped_column(Float)
+    temperature: Mapped[float] = mapped_column(Float)
+    rainfall: Mapped[float] = mapped_column(Float)
+    humidity: Mapped[float] = mapped_column(Float)
+    readings_used: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    climate_days_used: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    rainfall_days_used: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    climate_observation_start: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    climate_observation_end: Mapped[datetime | None] = mapped_column(DateTime, nullable=True)
+    predicted_sacks_per_hectare: Mapped[float] = mapped_column(Float)
+    predicted_total_sacks: Mapped[float] = mapped_column(Float)
+    range_low_total_sacks: Mapped[float | None] = mapped_column(Float, nullable=True)
+    range_high_total_sacks: Mapped[float | None] = mapped_column(Float, nullable=True)
+    yield_model_version: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    yield_model_training_records: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    yield_model_source: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    price_per_sack: Mapped[float | None] = mapped_column(Float, nullable=True)
+    production_cost: Mapped[float | None] = mapped_column(Float, nullable=True)
+    projected_profit: Mapped[float | None] = mapped_column(Float, nullable=True)
+    planting_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    predicted_duration_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    estimated_harvest_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    harvest_duration_status: Mapped[str | None] = mapped_column(String(32), nullable=True)
+    harvest_duration_model_version: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    harvest_duration_training_records: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    next_predicted_sacks_per_hectare: Mapped[float | None] = mapped_column(Float, nullable=True)
+    next_predicted_total_sacks: Mapped[float | None] = mapped_column(Float, nullable=True)
+    next_predicted_duration_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    next_planting_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    next_harvest_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    next_season_climate_basis: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    next_climate_source_harvest_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    next_planting_basis: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime, default=utcnow, nullable=False
+    )

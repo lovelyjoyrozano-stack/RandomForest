@@ -4,6 +4,7 @@ __pycache__/
 *.pyc
 .env
 models/*.joblib
+!models/yield_rf.joblib
 .pytest_cache/
 *.db
 

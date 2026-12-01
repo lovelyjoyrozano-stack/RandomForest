@@ -234,11 +234,13 @@ def create_farm(
             f"FARM-{secrets.token_hex(3).upper()}"
         ),
         farm_name=data.farm_name,
+        crop_type=data.crop_type,
         location=data.location,
         area_hectares=data.area_hectares,
         city=selected_city,
         latitude=latitude,
         longitude=longitude,
+        planting_date=data.planting_date,
         status="Active",
     )
 
