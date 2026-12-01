@@ -238,10 +238,15 @@ class ProductivityInput(BaseModel):
     @field_validator("harvest_date")
     @classmethod
     def _not_future(cls, v: date) -> date:
-        if v > date.today():
-            raise ValueError("harvest date cannot be in the future")
-        return v
+        manila_today = datetime.now(timezone.utc).astimezone(
+        timezone(timedelta(hours=8))
+        ).date()
 
+        if v > manila_today:
+           raise ValueError("Harvest date cannot be in the future.")
+
+        return v
+   
     @model_validator(mode="after")
     def _planting_before_harvest(self):
         if self.planting_date is not None and self.planting_date >= self.harvest_date:
