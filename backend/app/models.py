@@ -52,7 +52,7 @@ class Farm(Base):
     city: Mapped[str | None] = mapped_column(String(100), nullable=True)
     latitude: Mapped[float | None] = mapped_column(Float, nullable=True)
     longitude: Mapped[float | None] = mapped_column(Float, nullable=True)
-    planting_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    planting_date: Mapped[date] = mapped_column(Date, nullable=False)
     created_at: Mapped[datetime | None] = mapped_column(DateTime, default=utcnow)
 
     farmer: Mapped[User] = relationship(back_populates="farms")
@@ -94,7 +94,7 @@ class ProductivityRecord(Base):
     sold_sacks: Mapped[int] = mapped_column(Integer)
     price_per_sack: Mapped[float] = mapped_column(Numeric(12, 2, asdecimal=False))
     production_cost: Mapped[float] = mapped_column(Numeric(14, 2, asdecimal=False))
-    planting_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    planting_date: Mapped[date] = mapped_column(Date, nullable=False)
     harvest_date: Mapped[date] = mapped_column(Date)
     created_at: Mapped[datetime | None] = mapped_column(DateTime, default=utcnow)
 
@@ -108,10 +108,12 @@ class PasswordResetToken(Base):
     used: Mapped[bool] = mapped_column(Boolean, default=False, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime, default=utcnow, nullable=False)
     attempts: Mapped[int] = mapped_column(
-    Integer,
-    default=0,
-    nullable=False,
-)
+        Integer,
+        default=0,
+        nullable=False,
+    )
+
+
 class YieldPredictionHistory(Base):
     __tablename__ = "yield_prediction_history"
 
@@ -124,9 +126,9 @@ class YieldPredictionHistory(Base):
     )
     crop_type: Mapped[str] = mapped_column(String(100))
     area_hectares: Mapped[float] = mapped_column(Float)
-    temperature: Mapped[float] = mapped_column(Float)
-    rainfall: Mapped[float] = mapped_column(Float)
-    humidity: Mapped[float] = mapped_column(Float)
+    temperature: Mapped[float | None] = mapped_column(Float, nullable=True)
+    rainfall: Mapped[float | None] = mapped_column(Float, nullable=True)
+    humidity: Mapped[float | None] = mapped_column(Float, nullable=True)
     readings_used: Mapped[int | None] = mapped_column(Integer, nullable=True)
     climate_days_used: Mapped[int | None] = mapped_column(Integer, nullable=True)
     rainfall_days_used: Mapped[int | None] = mapped_column(Integer, nullable=True)
@@ -142,7 +144,7 @@ class YieldPredictionHistory(Base):
     price_per_sack: Mapped[float | None] = mapped_column(Float, nullable=True)
     production_cost: Mapped[float | None] = mapped_column(Float, nullable=True)
     projected_profit: Mapped[float | None] = mapped_column(Float, nullable=True)
-    planting_date: Mapped[date | None] = mapped_column(Date, nullable=True)
+    planting_date: Mapped[date] = mapped_column(Date, nullable=False)
     predicted_duration_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
     estimated_harvest_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     harvest_duration_status: Mapped[str | None] = mapped_column(String(32), nullable=True)
@@ -151,11 +153,12 @@ class YieldPredictionHistory(Base):
     next_predicted_sacks_per_hectare: Mapped[float | None] = mapped_column(Float, nullable=True)
     next_predicted_total_sacks: Mapped[float | None] = mapped_column(Float, nullable=True)
     next_predicted_duration_days: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    next_planting_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     next_harvest_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     next_season_climate_basis: Mapped[str | None] = mapped_column(String(64), nullable=True)
     next_climate_source_harvest_date: Mapped[date | None] = mapped_column(Date, nullable=True)
     next_planting_basis: Mapped[str | None] = mapped_column(String(64), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
-        DateTime, default=utcnow, nullable=False
-    )
+    DateTime,
+    default=utcnow,
+    nullable=False,
+)

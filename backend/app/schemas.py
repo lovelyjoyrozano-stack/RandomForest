@@ -154,22 +154,21 @@ class FarmCreate(BaseModel):
     farm_code: str | None = Field(default=None, min_length=1, max_length=50)
     farm_name: str = Field(min_length=1, max_length=150)
     location: str = Field(min_length=1, max_length=255)
-    area_hectares: float | None = Field(default=None, gt=0, le=100000)
+    area_hectares: float = Field(gt=0, le=100000)
     city: str | None = Field(default=None, min_length=1, max_length=100)
     crop_type: str = Field(default="Rice", min_length=1, max_length=100)
-    planting_date: date | None = None
+    planting_date: date
 
     @field_validator("planting_date")
     @classmethod
-    def _planting_date_not_future(cls, value: date | None) -> date | None:
+    def _planting_date_not_future(cls, value: date) -> date:
         return _validate_planting_date(value)
 
     @field_validator("farm_code", "farm_name", "location", "city", "crop_type")
     @classmethod
-    def _strip(cls, v):
-        return v.strip() if isinstance(v, str) else v
-
-
+    def _strip(cls, value):
+        return value.strip() if isinstance(value, str) else value
+    
 class FarmUpdate(BaseModel):
     farm_name: str | None = Field(default=None, min_length=1, max_length=150)
     location: str | None = Field(default=None, min_length=1, max_length=255)
@@ -182,14 +181,19 @@ class FarmUpdate(BaseModel):
     @field_validator("planting_date")
     @classmethod
     def _planting_date_not_future(cls, value: date | None) -> date | None:
-        return _validate_planting_date(value)
+        if value is not None:
+            return _validate_planting_date(value)
+        return value
 
     @field_validator("crop_type")
     @classmethod
-    def _strip_crop(cls, v):
-        return v.strip() if isinstance(v, str) else v
-
-
+    def _strip_crop(cls, value):
+        if isinstance(value, str):
+            value = value.strip()
+            if not value:
+                raise ValueError("Crop type must not be blank.")
+        return value
+    
 class FarmOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
@@ -201,7 +205,7 @@ class FarmOut(BaseModel):
     area_hectares: float | None = None
     city: str | None = None
     crop_type: str = "Rice"
-    planting_date: date | None = None
+    planting_date: date
     latitude: float | None = None
     longitude: float | None = None
     
@@ -217,6 +221,8 @@ class ClimateInput(BaseModel):
 
 
 # ------------------------------------------------------------ productivity
+
+# ------------------------------------------------------------ productivity
 class ProductivityInput(BaseModel):
     farm_id: int = Field(gt=0)
     crop_name: str = Field(min_length=1, max_length=100)
@@ -224,31 +230,37 @@ class ProductivityInput(BaseModel):
     sold_sacks: int = Field(ge=0, le=10_000_000)
     price_per_sack: float = Field(ge=0, le=1_000_000)
     production_cost: float = Field(ge=0, le=1_000_000_000)
-    planting_date: date | None = None
+    planting_date: date
     harvest_date: date
 
     @field_validator("crop_name")
     @classmethod
-    def _strip(cls, v: str) -> str:
-        v = v.strip()
-        if not v:
+    def _strip(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
             raise ValueError("must not be blank")
-        return v
+        return value
+
+    @field_validator("planting_date")
+    @classmethod
+    def _planting_date_not_future(cls, value: date) -> date:
+        return _validate_planting_date(value)
 
     @field_validator("harvest_date")
     @classmethod
-    def _not_future(cls, v: date) -> date:
+    def _not_future(cls, value: date) -> date:
         manila_today = datetime.now(timezone.utc).astimezone(
-        timezone(timedelta(hours=8))
+            timezone(timedelta(hours=8))
         ).date()
 
-        if v > manila_today:
-           raise ValueError("Harvest date cannot be in the future.")
+        if value > manila_today:
+            raise ValueError("Harvest date cannot be in the future.")
 
-        return v
-   
+        return value
+
     @model_validator(mode="after")
     def _planting_before_harvest(self):
-        if self.planting_date is not None and self.planting_date >= self.harvest_date:
-            raise ValueError("planting date must be before harvest date")
+        if self.planting_date >= self.harvest_date:
+            raise ValueError("Planting date must be before harvest date.")
         return self
+    

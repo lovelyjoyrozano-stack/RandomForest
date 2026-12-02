@@ -292,6 +292,12 @@ def update_farm(
 
     updates = data.model_dump(exclude_unset=True)
 
+    if "planting_date" in updates and updates["planting_date"] is None:
+        raise HTTPException(
+        status_code=422,
+        detail="Planting date is required.",
+    )
+
     new_location = updates.get("location", farm.location)
     new_city = updates.get(
         "city",

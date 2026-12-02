@@ -1,3 +1,4 @@
+
 """Application settings, read once from environment variables / .env."""
 import os
 from dataclasses import dataclass
@@ -12,7 +13,9 @@ BASE_DIR = Path(__file__).resolve().parent.parent
 
 
 def _bool(name: str, default: bool) -> bool:
-    return os.getenv(name, str(default)).strip().lower() in {"1", "true", "yes", "on"}
+    return os.getenv(name, str(default)).strip().lower() in {
+        "1", "true", "yes", "on"
+    }
 
 
 @dataclass(frozen=True)
@@ -42,7 +45,9 @@ class Settings:
 def get_settings() -> Settings:
     database_url = os.getenv("DATABASE_URL", "").strip()
     if not database_url:
-        raise RuntimeError("DATABASE_URL is missing. Copy .env.example to .env and fill it in.")
+        raise RuntimeError(
+            "DATABASE_URL is missing. Copy .env.example to .env and fill it in."
+        )
 
     jwt_secret = os.getenv("JWT_SECRET", "").strip()
     if len(jwt_secret) < 32:
@@ -52,7 +57,9 @@ def get_settings() -> Settings:
         )
 
     origins = tuple(
-        o.strip() for o in os.getenv("CORS_ORIGINS", "*").split(",") if o.strip()
+        o.strip()
+        for o in os.getenv("CORS_ORIGINS", "*").split(",")
+        if o.strip()
     )
 
     return Settings(
@@ -64,8 +71,13 @@ def get_settings() -> Settings:
         default_country=os.getenv("DEFAULT_COUNTRY", "PH"),
         cors_origins=origins or ("*",),
         auto_create_tables=_bool("AUTO_CREATE_TABLES", True),
-        model_path=Path(os.getenv("MODEL_PATH", BASE_DIR / "models" / "yield_rf.joblib")),
-        min_train_samples=int(os.getenv("MIN_TRAIN_SAMPLES", "10")),
+        model_path=Path(
+            os.getenv(
+                "MODEL_PATH",
+                str(BASE_DIR / "models" / "farm_yield_rf.joblib"),
+            )
+        ),
+        min_train_samples=int(os.getenv("MIN_TRAIN_SAMPLES", "5")),
         weather_cache_seconds=int(os.getenv("WEATHER_CACHE_SECONDS", "600")),
         email_host=os.getenv("EMAIL_HOST") or None,
         email_port=int(os.getenv("EMAIL_PORT", "587")),
@@ -73,6 +85,10 @@ def get_settings() -> Settings:
         email_password=os.getenv("EMAIL_PASSWORD") or None,
         email_from=os.getenv("EMAIL_FROM") or os.getenv("EMAIL_USERNAME") or None,
         email_use_tls=_bool("EMAIL_USE_TLS", True),
-        password_reset_url=os.getenv("PASSWORD_RESET_URL", "http://localhost:5000/reset-password"),
-        password_reset_expire_minutes=int(os.getenv("PASSWORD_RESET_EXPIRE_MINUTES", "30")),
+        password_reset_url=os.getenv(
+            "PASSWORD_RESET_URL", "http://localhost:5000/reset-password"
+        ),
+        password_reset_expire_minutes=int(
+            os.getenv("PASSWORD_RESET_EXPIRE_MINUTES", "30")
+        ),
     )

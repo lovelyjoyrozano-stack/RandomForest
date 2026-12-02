@@ -207,23 +207,36 @@ def train_duration(X: np.ndarray, y: np.ndarray, crops: list[str], min_samples: 
                         "oob_r2": round(float(model.oob_score_), 3)}}
 
 
-def predict_duration(bundle: dict, crop: str, planted: date, climate: list[float]) -> float:
+def predict_duration(bundle: dict, crop: str, planted: date, climate: list[float]) -> int:
     if bundle.get("feature_version") != CLIMATE_FEATURE_VERSION:
         raise ModelError(
-            "The saved harvest-duration model uses an older rainfall aggregation. Retrain it from actual planting, harvest, and climate records first."
+            "The saved harvest-duration model uses an older rainfall aggregation. "
+            "Retrain it from actual planting, harvest, and climate records first."
         )
+
     crops = bundle["crops"]
     key = crop.strip().casefold()
+
     if key not in crops:
-        raise ModelError("The harvest-duration model has no training records for this crop type.")
+        raise ModelError(
+            "The harvest-duration model has no training records for this crop type."
+        )
+
     crop_encoding = [0.0] * len(crops)
     crop_encoding[crops.index(key)] = 1.0
-    x = np.array([[*crop_encoding, planted.timetuple().tm_yday, *climate]], dtype=float)
-    days = float(bundle["model"].predict(x)[0])
-    if not np.isfinite(days) or days <= 0:
-        raise ModelError("The harvest-duration model returned an invalid duration.")
-    return max(1, round(days))
 
+    x = np.array([
+        [*crop_encoding, planted.timetuple().tm_yday, *climate]
+    ], dtype=float)
+
+    days = float(bundle["model"].predict(x)[0])
+
+    if not np.isfinite(days) or days <= 0:
+        raise ModelError(
+            "The harvest-duration model returned an invalid duration."
+        )
+
+    return max(90, min(120, round(days)))
 
 def synthetic_dataset(n: int = 500, seed: int = 42) -> tuple[np.ndarray, np.ndarray]:
     """Plausible-looking but INVENTED data for demos. Never use for decisions."""
@@ -242,7 +255,7 @@ def synthetic_dataset(n: int = 500, seed: int = 42) -> tuple[np.ndarray, np.ndar
 
 
 # ---------------------------------------------------------------- training
-def train(X: np.ndarray, y: np.ndarray, source: str, min_samples: int = 10) -> dict:
+def train(X: np.ndarray, y: np.ndarray, source: str, min_samples: int = 2) -> dict:
     n = len(y)
     if n < min_samples:
         raise ModelError(
@@ -316,6 +329,26 @@ def load(path: Path) -> dict:
 
 
 def public_info(bundle: dict) -> dict:
+    if bundle.get("feature_version") == FARM_YIELD_FEATURE_VERSION:
+        return {
+            "source": bundle.get("source"),
+            "n_samples": bundle.get("n_samples"),
+            "trained_at": bundle.get("trained_at"),
+            "metrics": bundle.get("metrics"),
+            "features": bundle.get("features"),
+            "target_range": bundle.get("target_range"),
+            "model_type": "RandomForestRegressor",
+            "model_name": bundle.get("model_name"),
+            "model_version": bundle.get("feature_version"),
+            "target": bundle.get("target"),
+            "training_data_source": "actual_productivity_history",
+            "training_status": "trained",
+            "crop_types_supported": bundle.get("crop_types", []),
+            "known_limitations": [
+                "Predictions are limited to crop types represented in actual Productivity History.",
+                "Prediction quality depends on the quantity and quality of saved harvest records.",
+            ],
+        }
     info = {k: bundle.get(k) for k in ("source", "n_samples", "trained_at", "metrics",
                                        "feature_importance", "features", "target_range")}
     info["model_type"] = "RandomForestRegressor"
@@ -380,4 +413,123 @@ def predict(bundle: dict, climate: list[float]) -> dict:
         "sacks_per_hectare": round(float(per_tree.mean()), 2),
         "range_low": round(float(np.percentile(per_tree, 10)), 2),
         "range_high": round(float(np.percentile(per_tree, 90)), 2),
+    }
+
+
+# ---------------------------------------------------------------- farm-input yield model (current CropWise workflow)
+FARM_YIELD_FEATURE_VERSION = "farm_crop_area_planting_date_v1"
+FARM_YIELD_MIN_SAMPLES = 5
+
+
+def _farm_feature_row(crop: str, area_hectares: float, planting_date: date,
+                      crop_types: list[str]) -> list[float]:
+    key = crop.strip().casefold()
+    if key not in crop_types:
+        raise ModelError(
+            f"The training records do not contain harvest examples for {crop}. "
+            "Add actual Productivity History records for this crop, then train again."
+        )
+    crop_values = [1.0 if item == key else 0.0 for item in crop_types]
+    day = planting_date.timetuple().tm_yday
+    angle = 2.0 * math.pi * day / 366.0
+    return [*crop_values, float(area_hectares), math.sin(angle), math.cos(angle)]
+
+
+def build_farm_training_data(db: Session):
+    """Build training rows from actual Productivity History and linked farm data."""
+    rows = db.execute(
+        select(ProductivityRecord, Farm.area_hectares, Farm.planting_date, Farm.crop_type)
+        .join(Farm, Farm.farm_id == ProductivityRecord.farm_id)
+        .where(
+            Farm.area_hectares.is_not(None),
+            Farm.area_hectares > 0,
+            ProductivityRecord.harvested_sacks > 0,
+        )
+        .order_by(ProductivityRecord.harvest_date, ProductivityRecord.productivity_id)
+    ).all()
+
+    usable = []
+    for record, area, farm_planting_date, farm_crop in rows:
+        crop = (record.crop_name or farm_crop or "").strip().casefold()
+        planted = record.planting_date or farm_planting_date
+        if not crop or planted is None:
+            continue
+        if record.harvest_date <= planted:
+            continue
+        per_hectare = float(record.harvested_sacks) / float(area)
+        if not math.isfinite(per_hectare) or per_hectare <= 0:
+            continue
+        usable.append((crop, float(area), planted, per_hectare))
+
+    crop_types = sorted({row[0] for row in usable})
+    X = [
+        _farm_feature_row(crop, area, planted, crop_types)
+        for crop, area, planted, _target in usable
+    ]
+    y = [target for _crop, _area, _planted, target in usable]
+    return np.asarray(X, dtype=float), np.asarray(y, dtype=float), crop_types
+
+
+def train_farm_yield_model(db: Session, min_samples: int = FARM_YIELD_MIN_SAMPLES) -> dict:
+    X, y, crop_types = build_farm_training_data(db)
+    if len(y) < min_samples:
+        raise ModelError(
+            f"Only {len(y)} usable actual harvest record(s) were found; "
+            f"at least {min_samples} are needed to train the Random Forest model. "
+            "Each record needs a crop type, positive farm area, planting date, "
+            "and actual harvested sacks in Productivity History."
+        )
+    model = RandomForestRegressor(
+        n_estimators=300,
+        min_samples_leaf=1,
+        max_features=1.0,
+        bootstrap=True,
+        oob_score=True,
+        random_state=42,
+        n_jobs=-1,
+    )
+    model.fit(X, y)
+    return {
+        "model": model,
+        "source": SOURCE_REAL,
+        "n_samples": int(len(y)),
+        "crop_types": crop_types,
+        "feature_version": FARM_YIELD_FEATURE_VERSION,
+        "model_name": "cropwise_farm_input_yield_random_forest",
+        "target": "harvested_sacks_per_hectare",
+        "features": ["crop_type_one_hot", "farm_area_hectares",
+                     "planting_day_of_year_sin", "planting_day_of_year_cos"],
+        "trained_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+        "metrics": {
+            "oob_r2": (
+                round(float(model.oob_score_), 3)
+                if len(y) > 1 and np.isfinite(model.oob_score_)
+                else None
+            ),
+        },
+        "target_range": [round(float(y.min()), 2), round(float(y.max()), 2)],
+    }
+
+
+def predict_farm_yield(bundle: dict, crop: str, area_hectares: float,
+                       planting_date: date) -> dict:
+    if (bundle.get("feature_version") != FARM_YIELD_FEATURE_VERSION
+            or bundle.get("target") != "harvested_sacks_per_hectare"):
+        raise ModelError(
+            "The saved model is not compatible with the current farm-input yield prediction. "
+            "Train it again using actual Productivity History records."
+        )
+    crop_types = bundle.get("crop_types") or []
+    x = np.asarray([_farm_feature_row(
+        crop, area_hectares, planting_date, crop_types
+    )], dtype=float)
+    model: RandomForestRegressor = bundle["model"]
+    tree_values = np.asarray(
+        [tree.predict(x)[0] for tree in model.estimators_], dtype=float
+    )
+    per_hectare = max(0.0, float(tree_values.mean()))
+    return {
+        "sacks_per_hectare": round(per_hectare, 2),
+        "range_low": round(max(0.0, float(np.percentile(tree_values, 10))), 2),
+        "range_high": round(max(0.0, float(np.percentile(tree_values, 90))), 2),
     }
