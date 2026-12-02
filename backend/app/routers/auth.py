@@ -198,9 +198,17 @@ def forgot_password(data: ForgotPasswordIn, db: Session = Depends(get_db)):
         try:
             _send_reset_otp_email(user.email, otp)
         except Exception:
-            log.exception("Password reset OTP email delivery failed.")
+            log.exception(
+                "Password reset OTP email delivery failed for user_id=%s",
+                user.user_id,
+            )
             row.used = True
             db.commit()
+
+            raise HTTPException(
+                status_code=503,
+                detail="Unable to send verification code. Please try again later.",
+            )
 
     return {"message": GENERIC_RESET_MESSAGE}
 

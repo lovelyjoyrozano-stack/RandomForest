@@ -5,6 +5,7 @@ import '../core/farm_store.dart';
 import '../core/format.dart';
 import '../core/theme.dart';
 import '../models/models.dart';
+import '../widgets/navigation_sidebar.dart';
 
 class FarmsScreen extends StatefulWidget {
   final bool openAddDialogOnLoad;
@@ -142,6 +143,7 @@ class _FarmsScreenState extends State<FarmsScreen> {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
+      drawer: cropWiseFeatureDrawerForPlatform(context),
       backgroundColor: const Color(0xFFF7FAF7),
       appBar: AppBar(
         title: const Text(
@@ -260,9 +262,8 @@ class _FarmsScreenState extends State<FarmsScreen> {
                   child: Padding(
                     padding: const EdgeInsets.all(24),
                     child: Container(
-                      width: double.infinity,
-                      constraints: const BoxConstraints(maxWidth: 380),
-                      padding: const EdgeInsets.all(24),
+                      width: 380,
+                      padding: const EdgeInsets.all(30),
                       decoration: BoxDecoration(
                         color: Colors.white.withValues(alpha: 0.94),
                         borderRadius: BorderRadius.circular(24),
@@ -402,7 +403,8 @@ class _FarmsScreenState extends State<FarmsScreen> {
                           child: Text(
                             '${farm.location}\n'
                             '${farm.areaHectares != null ? '${num1(farm.areaHectares, 2)} ha' : 'Area not set'}'
-                            ' • ${farm.code}',
+                            ' • ${farm.code}\n'
+                            'Planting date: ${farm.plantingDate == null ? 'Not set' : isoDate(farm.plantingDate!)}',
                             style: const TextStyle(
                               fontSize: 13,
                               height: 1.6,
@@ -474,6 +476,32 @@ class _FarmDialogState extends State<_FarmDialog> {
   late final TextEditingController _area = TextEditingController(
     text: widget.existing?.areaHectares?.toString() ?? '',
   );
+  late final TextEditingController _customCrop = TextEditingController();
+DateTime? _plantingDate;
+void _syncPlantingDateFromFarm() {
+  final farm = widget.store.selected;
+  if (farm == null) return;
+
+  final farmPlantingDate = farm.plantingDate;
+
+  if (farmPlantingDate != null) {
+    _plantingDate = farmPlantingDate;
+  }
+}
+
+static const List<String> _cropTypes = [
+  'Rice',
+  'Corn',
+  'Coconut',
+  'Banana',
+  'Cassava',
+  'Vegetables',
+  'Other',
+];
+
+String _selectedCrop = 'Rice';
+
+
 
   String? _selectedBarangay;
 
@@ -515,26 +543,36 @@ class _FarmDialogState extends State<_FarmDialog> {
   String? _error;
 
   @override
-  void initState() {
-    super.initState();
+void initState() {
+  super.initState();
 
-    final existingLocation =
-        widget.existing?.location.toLowerCase() ?? '';
+  _plantingDate = widget.existing?.plantingDate;
 
-    for (final barangay in _barangays) {
-      if (existingLocation.contains(barangay.toLowerCase())) {
-        _selectedBarangay = barangay;
-        break;
-      }
+  _selectedCrop = widget.existing?.cropType ?? 'Rice';
+
+  if (!_cropTypes.contains(_selectedCrop)) {
+    _customCrop.text = _selectedCrop;
+    _selectedCrop = 'Other';
+  }
+
+  final existingLocation =
+      widget.existing?.location.toLowerCase() ?? '';
+
+  for (final barangay in _barangays) {
+    if (existingLocation.contains(barangay.toLowerCase())) {
+      _selectedBarangay = barangay;
+      break;
     }
   }
+}
 
   @override
-  void dispose() {
-    _name.dispose();
-    _area.dispose();
-    super.dispose();
-  }
+void dispose() {
+  _name.dispose();
+  _area.dispose();
+  _customCrop.dispose();
+  super.dispose();
+}
 
   Future<void> _save() async {
     if (!_formKey.currentState!.validate()) {
@@ -548,6 +586,9 @@ class _FarmDialogState extends State<_FarmDialog> {
 
     try {
       final name = _name.text.trim();
+      final cropType = _selectedCrop == 'Other'
+    ? _customCrop.text.trim()
+    : _selectedCrop;
       final location = '$_selectedBarangay, Cabadbaran City';
       final area = double.tryParse(_area.text.trim());
 
@@ -555,17 +596,21 @@ class _FarmDialogState extends State<_FarmDialog> {
 
       if (existing == null) {
         await widget.store.add(
-          name: name,
-          location: location,
-          areaHectares: area,
-        );
+  name: name,
+  location: location,
+  areaHectares: area,
+  cropType: cropType,
+  plantingDate: _plantingDate,
+);
       } else {
         await widget.store.update(
-          existing.id,
-          name: name,
-          location: location,
-          areaHectares: area,
-        );
+  existing.id,
+  name: name,
+  location: location,
+  areaHectares: area,
+  cropType: cropType,
+  plantingDate: _plantingDate,
+);
       }
 
       if (mounted) {
@@ -596,9 +641,7 @@ class _FarmDialogState extends State<_FarmDialog> {
       ),
       content: SingleChildScrollView(
         child: SizedBox(
-          width: MediaQuery.sizeOf(context).width < 420
-              ? MediaQuery.sizeOf(context).width - 88
-              : 360,
+          width: 360,
           child: Form(
             key: _formKey,
             child: Column(
@@ -652,7 +695,84 @@ class _FarmDialogState extends State<_FarmDialog> {
                 ),
 
                 const SizedBox(height: 12),
+                DropdownButtonFormField<String>(
+  value: _selectedCrop,
+  isExpanded: true,
+  decoration: const InputDecoration(
+    labelText: 'Crop Type',
+    prefixIcon: Icon(Icons.agriculture_outlined),
+  ),
+  items: _cropTypes.map((crop) {
+    return DropdownMenuItem<String>(
+      value: crop,
+      child: Text(crop),
+    );
+  }).toList(),
+  onChanged: _saving
+      ? null
+      : (value) {
+          setState(() {
+            _selectedCrop = value ?? 'Rice';
+            if (_selectedCrop != 'Other') {
+              _customCrop.clear();
+            }
+          });
+        },
+  validator: (value) {
+    if (value == null || value.isEmpty) {
+      return 'Please select crop type';
+    }
+    return null;
+  },
+),
 
+const SizedBox(height: 12),
+
+if (_selectedCrop == 'Other')
+  TextFormField(
+    controller: _customCrop,
+    textCapitalization: TextCapitalization.words,
+    decoration: const InputDecoration(
+      labelText: 'Crop Name',
+      hintText: 'Enter crop name',
+    ),
+    validator: (value) {
+      if (_selectedCrop == 'Other' &&
+          (value == null || value.trim().isEmpty)) {
+        return 'Enter crop name';
+      }
+      return null;
+    },
+  ),
+
+const SizedBox(height: 12),
+
+ListTile(
+  contentPadding: EdgeInsets.zero,
+  title: const Text('Planting Date'),
+  subtitle: Text(
+    _plantingDate == null
+        ? 'Select planting date'
+        : '${_plantingDate!.day}/${_plantingDate!.month}/${_plantingDate!.year}',
+  ),
+  trailing: const Icon(Icons.calendar_month),
+  onTap: () async {
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: _plantingDate != null && !_plantingDate!.isAfter(DateTime.now())
+          ? _plantingDate!
+          : DateTime.now(),
+      firstDate: DateTime(1900),
+      lastDate: DateTime.now(),
+    );
+
+    if (picked != null) {
+      setState(() {
+        _plantingDate = picked;
+      });
+    }
+  },
+),
                 // FIXED CITY
                 TextFormField(
                   initialValue: 'Cabadbaran City',

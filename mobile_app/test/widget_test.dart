@@ -1,4 +1,5 @@
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mobile_app/core/api_client.dart';
 import 'package:mobile_app/core/format.dart';
@@ -42,6 +43,21 @@ void main() {
       expect(farm.city, isNull);
     });
 
+    test('User.fromJson keeps API profile details', () {
+      final user = User.fromJson({
+        'user_id': 7,
+        'full_name': 'CropWise Farmer',
+        'username': 'farmer7',
+        'email': 'farmer@example.com',
+        'role': 'Farmer',
+        'created_at': '2025-11-30T02:00:00Z',
+      });
+      expect(user.fullName, 'CropWise Farmer');
+      expect(user.username, 'farmer7');
+      expect(user.email, 'farmer@example.com');
+      expect(user.createdAt, isNotNull);
+    });
+
     test('statusColor maps API statuses', () {
       expect(statusColor('SUITABLE'), statusGood);
       expect(statusColor('CAUTION'), statusWarn);
@@ -58,12 +74,28 @@ void main() {
   });
 
   group('app', () {
-    setUp(() => SharedPreferences.setMockInitialValues({}));
+    setUp(() {
+      SharedPreferences.setMockInitialValues({});
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    });
 
-    testWidgets('shows the login screen when there is no saved session',
+    tearDown(() => debugDefaultTargetPlatformOverride = null);
+
+    testWidgets('shows the welcome screen when there is no saved session',
         (tester) async {
       await tester.pumpWidget(const ClimateCropApp());
       await tester.pumpAndSettle();
+      expect(find.text('Get Started'), findsOneWidget);
+    });
+
+    testWidgets('Get Started opens the existing login screen',
+        (tester) async {
+      await tester.pumpWidget(const ClimateCropApp());
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Get Started'));
+      await tester.pumpAndSettle();
+
       expect(find.text('Welcome Back!'), findsOneWidget);
       expect(find.text('Log In'), findsOneWidget);
     });
@@ -71,6 +103,9 @@ void main() {
     testWidgets('login form validates empty fields without calling the server',
         (tester) async {
       await tester.pumpWidget(const ClimateCropApp());
+      await tester.pumpAndSettle();
+
+      await tester.tap(find.text('Get Started'));
       await tester.pumpAndSettle();
 
       await tester.tap(find.text('Log In'));

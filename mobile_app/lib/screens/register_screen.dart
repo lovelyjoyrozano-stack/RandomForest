@@ -1,8 +1,11 @@
 
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 
 import '../core/api_client.dart';
 import '../core/theme.dart';
+import 'welcome_screen.dart';
+import 'login_screen.dart';
 
 class RegisterScreen extends StatefulWidget {
   const RegisterScreen({super.key});
@@ -54,12 +57,24 @@ class _RegisterScreenState extends State<RegisterScreen> {
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(const SnackBar(
           content: Text('Registration successful. You can now log in.')));
-      Navigator.pop(context);
+      Navigator.of(context).pushAndRemoveUntil(
+  MaterialPageRoute<void>(
+    builder: (_) => const LoginScreen(),
+  ),
+  (route) => false,
+);
     } on ApiException catch (e) {
       if (mounted) setState(() => _error = e.message);
     } finally {
       if (mounted) setState(() => _loading = false);
     }
+  }
+
+  void _returnToWelcome() {
+    Navigator.of(context).pushAndRemoveUntil(
+      MaterialPageRoute<void>(builder: (_) => const WelcomeScreen()),
+      (_) => false,
+    );
   }
 
   
@@ -85,15 +100,36 @@ Widget build(BuildContext context) {
           color: Colors.black.withValues(alpha: 0.30),
         ),
 
+        if (!kIsWeb &&
+            (defaultTargetPlatform == TargetPlatform.android ||
+                defaultTargetPlatform == TargetPlatform.iOS))
+          Positioned(
+            top: 0,
+            left: 4,
+            child: SafeArea(
+              child: Material(
+                color: const Color(0xAAFFFFFF),
+                shape: const CircleBorder(),
+                child: IconButton(
+                  tooltip: 'Back to Welcome',
+                  onPressed: _returnToWelcome,
+                  icon: const Icon(Icons.arrow_back_rounded, color: _darkGreen),
+                ),
+              ),
+            ),
+          ),
+
         SafeArea(
           child: LayoutBuilder(
             builder: (context, constraints) {
               final isWide = constraints.maxWidth >= 800;
 
               return SingleChildScrollView(
-                padding: EdgeInsets.symmetric(
-                  horizontal: isWide ? 40 : (constraints.maxWidth < 380 ? 12 : 20),
-                  vertical: 24,
+                padding: EdgeInsets.fromLTRB(
+                  isWide ? 40 : 20,
+                  isWide ? 24 : 76,
+                  isWide ? 40 : 20,
+                  24,
                 ),
                 child: ConstrainedBox(
                   constraints: BoxConstraints(
@@ -145,7 +181,7 @@ Widget build(BuildContext context) {
 
   Widget _buildFormCard() {
     return Container(
-      padding: const EdgeInsets.all(28),
+      padding: EdgeInsets.all(MediaQuery.sizeOf(context).width < 360 ? 20 : 26),
       decoration: BoxDecoration(
         color: Colors.white,
         borderRadius: BorderRadius.circular(22),
@@ -334,7 +370,13 @@ Widget build(BuildContext context) {
                 style: TextStyle(color: _mutedText, fontSize: 13),
               ),
               GestureDetector(
-                onTap: () => Navigator.pop(context),
+                onTap: () {
+  Navigator.of(context).pushReplacement(
+    MaterialPageRoute<void>(
+      builder: (_) => const LoginScreen(),
+    ),
+  );
+},
                 child: const Text(
                   'Log In',
                   style: TextStyle(

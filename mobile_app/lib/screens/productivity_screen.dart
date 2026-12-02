@@ -7,6 +7,7 @@ import '../core/farm_store.dart';
 import '../core/format.dart';
 import '../core/theme.dart';
 import '../widgets/common.dart';
+import '../widgets/navigation_sidebar.dart';
 
 class ProductivityScreen extends StatefulWidget {
   const ProductivityScreen({super.key});
@@ -18,8 +19,9 @@ class ProductivityScreen extends StatefulWidget {
 class _ProductivityScreenState extends State<ProductivityScreen> {
   final FarmStore store = FarmStore.instance;
   final _formKey = GlobalKey<FormState>();
+  int _selectedMobileTab = 0;
 
-  final _crop = TextEditingController(text: 'Rice');
+
   final _harvested = TextEditingController();
   final _sold = TextEditingController();
   final _price = TextEditingController();
@@ -32,19 +34,58 @@ class _ProductivityScreenState extends State<ProductivityScreen> {
   static const Color _muted = Color(0xFF758579);
 
   DateTime _harvestDate = DateTime.now();
+  DateTime? _plantingDate;
+
+  int? _lastSyncedFarmId;
+  DateTime? _lastSyncedFarmPlantingDate;
+
+  void _syncPlantingDateFromFarm() {
+  final farm = store.selected;
+
+  if (farm?.id == _lastSyncedFarmId &&
+      farm?.plantingDate == _lastSyncedFarmPlantingDate) {
+    return;
+  }
+
+  _lastSyncedFarmId = farm?.id;
+  _lastSyncedFarmPlantingDate = farm?.plantingDate;
+  _plantingDate = farm?.plantingDate;
+}
+
+void _handleFarmStoreChanged() {
+  if (!mounted) return;
+
+  final previousDate = _plantingDate;
+  _syncPlantingDateFromFarm();
+
+  if (previousDate != _plantingDate) {
+    setState(() {});
+  }
+}
+
   bool _loading = false;
   String? _error;
   Map<String, dynamic>? _result;
 
   @override
-  void dispose() {
-    _crop.dispose();
-    _harvested.dispose();
-    _sold.dispose();
-    _price.dispose();
-    _cost.dispose();
-    super.dispose();
-  }
+void initState() {
+  super.initState();
+
+  _syncPlantingDateFromFarm();
+  store.addListener(_handleFarmStoreChanged);
+}
+
+ @override
+void dispose() {
+  store.removeListener(_handleFarmStoreChanged);
+
+  _harvested.dispose();
+  _sold.dispose();
+  _price.dispose();
+  _cost.dispose();
+
+  super.dispose();
+}
 
   String? _requiredInt(String? v) {
     final n = int.tryParse(v?.trim() ?? '');
@@ -86,6 +127,16 @@ class _ProductivityScreenState extends State<ProductivityScreen> {
     }
   }
 
+  Future<void> _pickPlantingDate() async {
+    final picked = await showDatePicker(
+      context: context,
+      initialDate: _plantingDate ?? DateTime(_harvestDate.year - 1, _harvestDate.month, _harvestDate.day),
+      firstDate: DateTime(2000),
+      lastDate: _harvestDate.subtract(const Duration(days: 1)),
+    );
+    if (picked != null && mounted) setState(() => _plantingDate = picked);
+  }
+
   Future<void> _submit() async {
     final farm = store.selected;
 
@@ -115,20 +166,25 @@ class _ProductivityScreenState extends State<ProductivityScreen> {
         '/productivity/evaluate',
         body: {
           'farm_id': farm.id,
-          'crop_name': _crop.text.trim(),
+          'crop_name': farm.cropType,
           'harvested_sacks': harvested,
           'sold_sacks': sold,
           'price_per_sack': double.parse(_price.text.trim()),
           'production_cost': double.parse(_cost.text.trim()),
           'harvest_date': isoDate(_harvestDate),
+          'planting_date': _plantingDate == null ? null : isoDate(_plantingDate!),
         },
       );
 
       if (!mounted) return;
 
       setState(() {
-        _result = Map<String, dynamic>.from(data as Map);
-      });
+  _result = Map<String, dynamic>.from(data as Map);
+
+  if (isCropWiseMobilePlatform) {
+    _selectedMobileTab = 1;
+  }
+});
     } on ApiException catch (e) {
       if (mounted) {
         setState(() => _error = e.message);
@@ -141,20 +197,91 @@ class _ProductivityScreenState extends State<ProductivityScreen> {
   }
 
   void _reset() {
-    _harvested.clear();
-    _sold.clear();
-    _price.clear();
-    _cost.clear();
+  _harvested.clear();
+  _sold.clear();
+  _price.clear();
+  _cost.clear();
 
-    setState(() {
-      _result = null;
-      _error = null;
-    });
-  }
+  setState(() {
+    _result = null;
+    _error = null;
+
+    if (isCropWiseMobilePlatform) {
+      _selectedMobileTab = 0;
+    }
+  });
+}
+
+Widget _buildMobileInnerNavigation() {
+  final tabs = [
+    ('Harvest Details', Icons.edit_note_rounded),
+    ('Productivity Results', Icons.analytics_outlined),
+  ];
+
+  return ClipRect(
+    child: SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      physics: const BouncingScrollPhysics(),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: List.generate(tabs.length, (index) {
+          final selected = _selectedMobileTab == index;
+
+          return Padding(
+            padding: const EdgeInsets.only(right: 10),
+            child: InkWell(
+              borderRadius: BorderRadius.circular(12),
+              onTap: () {
+                setState(() {
+                  _selectedMobileTab = index;
+                });
+              },
+              child: Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 16,
+                  vertical: 13,
+                ),
+                decoration: BoxDecoration(
+                  color: selected ? _green : Colors.white,
+                  borderRadius: BorderRadius.circular(12),
+                  border: Border.all(
+                    color: selected ? _green : _border,
+                  ),
+                ),
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Icon(
+                      tabs[index].$2,
+                      size: 19,
+                      color: selected ? Colors.white : _darkGreen,
+                    ),
+                    const SizedBox(width: 8),
+                    Text(
+                      tabs[index].$1,
+                      maxLines: 1,
+                      softWrap: false,
+                      style: TextStyle(
+                        color: selected ? Colors.white : _darkGreen,
+                        fontWeight: FontWeight.w600,
+                        fontSize: 13,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          );
+        }),
+      ),
+    ),
+  );
+}
 
   @override
   Widget build(BuildContext context) {
     return Scaffold(
+      drawer: cropWiseFeatureDrawerForPlatform(context),
       backgroundColor: Colors.transparent,
       appBar: AppBar(
         title: const Text(
@@ -224,7 +351,7 @@ class _ProductivityScreenState extends State<ProductivityScreen> {
                 return SingleChildScrollView(
                   physics: const AlwaysScrollableScrollPhysics(),
                   padding: EdgeInsets.symmetric(
-                    horizontal: isWide ? 32 : (constraints.maxWidth < 380 ? 12 : 16),
+                    horizontal: isWide ? 32 : 20,
                     vertical: 24,
                   ),
                   child: Center(
@@ -238,30 +365,42 @@ class _ProductivityScreenState extends State<ProductivityScreen> {
                             _buildPageHeading(),
                             const SizedBox(height: 22),
 
-                            if (isWide)
-                              Row(
-                                crossAxisAlignment: CrossAxisAlignment.start,
-                                children: [
-                                  Expanded(
-                                    flex: 6,
-                                    child: _buildFormCard(),
-                                  ),
-                                  const SizedBox(width: 24),
-                                  Expanded(
-                                    flex: 5,
-                                    child: _result != null
-                                        ? _resultCard(_result!)
-                                        : _buildResultPlaceholder(),
-                                  ),
-                                ],
-                              )
-                            else ...[
-                              _buildFormCard(),
-                              if (_result != null) ...[
-                                const SizedBox(height: 24),
-                                _resultCard(_result!),
-                              ],
-                            ],
+                            if (isCropWiseMobilePlatform) ...[
+  _buildMobileInnerNavigation(),
+  const SizedBox(height: 20),
+
+  if (_selectedMobileTab == 0) ...[
+    _buildFormCard(),
+  ] else ...[
+    if (_result != null)
+      _resultCard(_result!)
+    else
+      _buildResultPlaceholder(),
+  ],
+] else if (isWide)
+  Row(
+    crossAxisAlignment: CrossAxisAlignment.start,
+    children: [
+      Expanded(
+        flex: 6,
+        child: _buildFormCard(),
+      ),
+      const SizedBox(width: 24),
+      Expanded(
+        flex: 5,
+        child: _result != null
+            ? _resultCard(_result!)
+            : _buildResultPlaceholder(),
+      ),
+    ],
+  )
+else ...[
+  _buildFormCard(),
+  if (_result != null) ...[
+    const SizedBox(height: 24),
+    _resultCard(_result!),
+  ],
+],
 
                             if (_error != null) ...[
                               const SizedBox(height: 16),
@@ -400,13 +539,32 @@ class _ProductivityScreenState extends State<ProductivityScreen> {
           FarmSelectorBar(store: store),
           const SizedBox(height: 18),
 
-          _field(
-            'Crop name',
-            _crop,
-            icon: Icons.grass,
-            validator: (v) =>
-                (v == null || v.trim().isEmpty) ? 'Enter the crop' : null,
+
+        _fieldLabel('Crop name'),
+        Container(
+          margin: const EdgeInsets.only(bottom: 17),
+          decoration: BoxDecoration(
+            color: const Color(0xFFFAFCF9),
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(color: _border),
+  ),
+  padding: const EdgeInsets.symmetric(horizontal: 15, vertical: 17),
+  child: Row(
+    children: [
+      const Icon(Icons.grass, color: _green, size: 21),
+      const SizedBox(width: 12),
+      Expanded(
+        child: Text(
+          store.selected?.cropType ?? '-',
+          style: const TextStyle(
+            fontSize: 15,
+            fontWeight: FontWeight.w500,
           ),
+        ),
+      ),
+    ],
+  ),
+),
 
           _field(
             'Harvested sacks',
@@ -441,6 +599,22 @@ class _ProductivityScreenState extends State<ProductivityScreen> {
           ),
 
           const SizedBox(height: 4),
+          _fieldLabel('Planting Date'),
+          InkWell(
+            borderRadius: BorderRadius.circular(12),
+            onTap: _pickPlantingDate,
+            child: Container(
+              margin: const EdgeInsets.only(bottom: 18),
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 16),
+              decoration: BoxDecoration(color: const Color(0xFFF8FAF7), borderRadius: BorderRadius.circular(12), border: Border.all(color: _border)),
+              child: Row(children: [
+                const Icon(Icons.spa_outlined, color: _green),
+                const SizedBox(width: 12),
+                Expanded(child: Text(_plantingDate == null ? 'Not recorded' : isoDate(_plantingDate!), style: const TextStyle(fontWeight: FontWeight.w600, color: _darkGreen))),
+                TextButton(onPressed: () => setState(() => _plantingDate = null), child: const Text('Clear')),
+              ]),
+            ),
+          ),
           _fieldLabel('Harvest date'),
 
           InkWell(

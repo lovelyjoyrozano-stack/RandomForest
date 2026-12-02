@@ -37,6 +37,39 @@ ThemeData buildTheme() {
     appBarTheme: const AppBarTheme(
       backgroundColor: primaryGreen,
       foregroundColor: Colors.white,
+      centerTitle: false,
+      elevation: 0,
+      scrolledUnderElevation: 1,
+      titleTextStyle: TextStyle(
+        color: Colors.white,
+        fontSize: 19,
+        fontWeight: FontWeight.w700,
+      ),
+    ),
+    cardTheme: CardThemeData(
+      color: Colors.white,
+      elevation: 1.5,
+      margin: EdgeInsets.zero,
+      shadowColor: const Color(0x1A123F24),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(18)),
+    ),
+    navigationBarTheme: NavigationBarThemeData(
+      height: 68,
+      backgroundColor: Colors.white,
+      indicatorColor: const Color(0xFFDDEFE1),
+      labelBehavior: NavigationDestinationLabelBehavior.alwaysShow,
+      labelTextStyle: WidgetStateProperty.resolveWith((states) => TextStyle(
+            fontSize: 10,
+            fontWeight: states.contains(WidgetState.selected)
+                ? FontWeight.w700
+                : FontWeight.w500,
+          )),
+      iconTheme: WidgetStateProperty.resolveWith((states) => IconThemeData(
+            size: states.contains(WidgetState.selected) ? 23 : 21,
+            color: states.contains(WidgetState.selected)
+                ? primaryGreen
+                : const Color(0xFF64756A),
+          )),
     ),
     inputDecorationTheme: InputDecorationTheme(
       filled: true,

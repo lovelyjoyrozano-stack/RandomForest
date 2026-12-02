@@ -1,10 +1,12 @@
-
+﻿
 
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 import '../core/api_client.dart';
 import '../core/farm_store.dart';
 import '../core/format.dart';
 import '../widgets/common.dart';
+import '../widgets/navigation_sidebar.dart';
 import 'dart:math' as math;
 
 // GREEN THEME
@@ -15,20 +17,24 @@ const Color lightGreen = Color(0xFFEAF5E8);
 const Color pageBackground = Color(0xFFF7FAF7);
 
 class ReportsScreen extends StatelessWidget {
-  const ReportsScreen({super.key});
+  const ReportsScreen({super.key, this.initialTab = 0});
+
+  final int initialTab;
 
   @override
   Widget build(BuildContext context) {
     final store = FarmStore.instance;
-    final isCompact = MediaQuery.sizeOf(context).width < 520;
+    final compact = MediaQuery.sizeOf(context).width < 600;
 
     return DefaultTabController(
-      length: 2,
+      length: 3,
+      initialIndex: initialTab.clamp(0, 2).toInt(),
       child: Scaffold(
-        backgroundColor: pageBackground,
+      drawer: cropWiseFeatureDrawerForPlatform(context),
+        backgroundColor: !kIsWeb ? Colors.transparent : pageBackground,
         appBar: AppBar(
-          automaticallyImplyLeading: false,
-          toolbarHeight: isCompact ? 68 : 82,
+          automaticallyImplyLeading: true,
+          toolbarHeight: compact ? 56 : 82,
           elevation: 0,
           foregroundColor: Colors.white,
           flexibleSpace: const DecoratedBox(
@@ -43,37 +49,39 @@ class ReportsScreen extends StatelessWidget {
               ),
             ),
           ),
-          title: Row(
-            children: [
-              Icon(Icons.cloud_queue_rounded, size: isCompact ? 27 : 37),
-              SizedBox(width: isCompact ? 9 : 18),
-              SizedBox(
-                height: isCompact ? 34 : 42,
-                child: const VerticalDivider(
-                  color: Colors.white54,
-                  thickness: 2,
+          title: compact
+              ? const Text('Record History')
+              : const Row(
+                  children: [
+                    Icon(Icons.cloud_queue_rounded, size: 37),
+                    SizedBox(width: 18),
+                    SizedBox(
+                      height: 42,
+                      child: VerticalDivider(
+                        color: Colors.white54,
+                        thickness: 2,
+                      ),
+                    ),
+                    SizedBox(width: 18),
+                    Expanded(
+                      child: Text(
+                        'Weather & Productivity Record History',
+                        style: TextStyle(
+                          fontSize: 21,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                    ),
+                  ],
                 ),
-              ),
-              SizedBox(width: isCompact ? 9 : 18),
-              Expanded(
-                child: Text(
-                  'Weather & Productivity Record History',
-                  maxLines: isCompact ? 2 : 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: TextStyle(
-                    fontSize: isCompact ? 14 : 21,
-                    fontWeight: FontWeight.bold,
-                  ),
-                ),
-              ),
-            ],
-          ),
           bottom: PreferredSize(
-            preferredSize: const Size.fromHeight(76),
+            preferredSize: Size.fromHeight(compact ? 58 : 76),
             child: Container(
               color: const Color(0xFFF0F6F0),
-              padding: EdgeInsets.fromLTRB(isCompact ? 8 : 24, 9, isCompact ? 8 : 24, 0),
+              padding: EdgeInsets.fromLTRB(compact ? 8 : 24, compact ? 4 : 9, compact ? 8 : 24, 0),
               child: TabBar(
+                isScrollable: compact,
+                tabAlignment: compact ? TabAlignment.start : TabAlignment.fill,
                 indicatorSize: TabBarIndicatorSize.tab,
                 indicator: const BoxDecoration(
                   color: Colors.white,
@@ -91,19 +99,25 @@ class ReportsScreen extends StatelessWidget {
                 labelColor: forestGreen,
                 unselectedLabelColor: Colors.grey.shade600,
                 labelStyle: TextStyle(
-                  fontSize: isCompact ? 12 : 16,
+                  fontSize: compact ? 12 : 16,
                   fontWeight: FontWeight.bold,
                 ),
-                tabs: [
+                tabs: const [
                   Tab(
-                    height: 65,
-                    icon: Icon(Icons.agriculture_rounded, size: isCompact ? 21 : 27),
+                    height: 52,
+                    icon: Icon(Icons.agriculture_rounded, size: 22),
                     text: 'Weather History',
                   ),
                   Tab(
-                    height: 65,
-                    icon: Icon(Icons.insert_chart_rounded, size: isCompact ? 21 : 27),
+                    height: 52,
+                    icon: Icon(Icons.insert_chart_rounded, size: 22),
                     text: 'Productivity History',
+                  ),
+                  Tab(
+                    height: 52,
+                    icon: Icon(Icons.insights_rounded, size: 22),
+                    text: 'Yield Prediction History',
+
                   ),
                 ],
               ),
@@ -151,13 +165,14 @@ class ReportsScreen extends StatelessWidget {
                 children: [
                   _WeatherHistoryTab(
                     farmId: farm.id,
-                    location: farm.city?.isNotEmpty == true
-                        ? farm.city!
-                        : farm.location,
+                    location: farm.location,
                   ),
                   _ProductivityHistoryTab(
                     farmId: farm.id,
                   ),
+                  _YieldPredictionHistoryTab(
+      farmId: farm.id,
+    ),
                         ],
                       ),
                     ),
@@ -237,6 +252,37 @@ class _WeatherHistoryTabState extends State<_WeatherHistoryTab> {
     }
   }
 
+  Future<void> _deleteRecord(Map<String, dynamic> record) async {
+    if (!await _confirmHistoryDelete(context)) return;
+    try {
+      await ApiClient.instance.delete('/climate/history/${record['reading_id']}');
+      if (!mounted) return;
+      await _load();
+      if (mounted) _showHistoryMessage(context, 'Weather record deleted.');
+    } on ApiException catch (e) {
+      if (mounted) _showHistoryMessage(context, e.message);
+    } catch (_) {
+      if (mounted) _showHistoryMessage(context, 'Could not delete this history record. Please try again.');
+    }
+  }
+
+  Future<void> _deleteAllRecords() async {
+    if (!await _confirmDeleteAllHistory(context, 'weather') || !mounted) return;
+    try {
+      final result = await ApiClient.instance.delete(
+        '/climate/history/farm/${widget.farmId}',
+      );
+      if (!mounted) return;
+      final count = _historyDeletedCount(result);
+      await _load();
+      if (mounted) _showHistoryMessage(context, 'Deleted $count weather record${count == 1 ? '' : 's'}.');
+    } on ApiException catch (e) {
+      if (mounted) _showHistoryMessage(context, e.message);
+    } catch (_) {
+      if (mounted) _showHistoryMessage(context, 'Could not delete weather history. Please try again.');
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     if (_loading) {
@@ -257,6 +303,9 @@ class _WeatherHistoryTabState extends State<_WeatherHistoryTab> {
           if (_error != null)
             ErrorBanner(_error!, onRetry: _load),
 
+          if (_records.isNotEmpty)
+            _deleteAllHistoryAction(onPressed: _deleteAllRecords),
+
           if (_records.isEmpty && _error == null)
             const _EmptyHistory(
               icon: Icons.cloud_off_rounded,
@@ -267,6 +316,7 @@ class _WeatherHistoryTabState extends State<_WeatherHistoryTab> {
             _WeatherRecordCard(
               record: r,
               location: widget.location,
+              onDelete: () => _deleteRecord(r),
             ),
         ],
       ),
@@ -277,10 +327,12 @@ class _WeatherHistoryTabState extends State<_WeatherHistoryTab> {
 class _WeatherRecordCard extends StatelessWidget {
   final Map<String, dynamic> record;
   final String location;
+  final VoidCallback onDelete;
 
   const _WeatherRecordCard({
     required this.record,
     required this.location,
+    required this.onDelete,
   });
 
   @override
@@ -310,23 +362,40 @@ class _WeatherRecordCard extends StatelessWidget {
       child: LayoutBuilder(
         builder: (context, constraints) {
           final compact = constraints.maxWidth < 650;
+          final recordLocation = record['farm_location']?.toString().trim();
+          final displayLocation = recordLocation?.isNotEmpty == true
+              ? recordLocation!
+              : location;
 
           final metrics = Column(
             children: [
               _WeatherMetric(
                 icon: Icons.thermostat_rounded,
                 label: 'Temperature',
-                value: '${record['temperature'] ?? '—'} °C',
+                value: record['temperature'] == null
+                    ? 'Not available'
+                    : '${num1(record['temperature'])} °C',
               ),
               _WeatherMetric(
                 icon: Icons.water_drop_rounded,
                 label: 'Humidity',
-                value: '${record['humidity'] ?? '—'} %',
+                value: record['humidity'] == null
+                    ? 'Not available'
+                    : '${num1(record['humidity'])} %',
               ),
               _WeatherMetric(
                 icon: Icons.cloudy_snowing,
                 label: 'Rainfall',
-                value: '${record['rainfall'] ?? '—'} mm',
+                value: record['rainfall'] == null
+                    ? 'Not available'
+                    : '${num1(record['rainfall'])} mm',
+              ),
+              _WeatherMetric(
+                icon: Icons.air_rounded,
+                label: 'Wind Speed',
+                value: record['wind_speed_ms'] == null
+                    ? 'Not available'
+                    : '${num1(record['wind_speed_ms'])} m/s',
               ),
               _WeatherMetric(
                 icon: Icons.cloud_queue_rounded,
@@ -336,12 +405,12 @@ class _WeatherRecordCard extends StatelessWidget {
               _WeatherMetric(
                 icon: Icons.umbrella_rounded,
                 label: 'Rain probability',
-                value: '${record['rain_probability'] ?? '—'} %',
+                value: '${record['rain_probability'] ?? 'â€”'} %',
               ),
               _WeatherMetric(
                 icon: Icons.calendar_month_rounded,
                 label: 'Date recorded',
-                value: _date(record['created_at']),
+                value: _weatherRecordDate(record['created_at']),
               ),
             ],
           );
@@ -359,13 +428,18 @@ class _WeatherRecordCard extends StatelessWidget {
                   const SizedBox(width: 10),
                   Expanded(
                     child: Text(
-                      location,
+                      displayLocation,
                       style: const TextStyle(
                         color: darkGreen,
                         fontSize: 22,
                         fontWeight: FontWeight.w800,
                       ),
                     ),
+                  ),
+                  IconButton(
+                    tooltip: 'Delete record',
+                    onPressed: onDelete,
+                    icon: const Icon(Icons.delete_outline_rounded, color: primaryGreen),
                   ),
                   if (!compact)
                     const Icon(
@@ -550,6 +624,37 @@ class _ProductivityHistoryTabState
     }
   }
 
+  Future<void> _deleteRecord(Map<String, dynamic> record) async {
+    if (!await _confirmHistoryDelete(context)) return;
+    try {
+      await ApiClient.instance.delete('/productivity/records/${record['record_id']}');
+      if (!mounted) return;
+      await _load();
+      if (mounted) _showHistoryMessage(context, 'Productivity record deleted.');
+    } on ApiException catch (e) {
+      if (mounted) _showHistoryMessage(context, e.message);
+    } catch (_) {
+      if (mounted) _showHistoryMessage(context, 'Could not delete this history record. Please try again.');
+    }
+  }
+
+  Future<void> _deleteAllRecords() async {
+    if (!await _confirmDeleteAllHistory(context, 'productivity') || !mounted) return;
+    try {
+      final result = await ApiClient.instance.delete(
+        '/productivity/records/farm/${widget.farmId}',
+      );
+      if (!mounted) return;
+      final count = _historyDeletedCount(result);
+      await _load();
+      if (mounted) _showHistoryMessage(context, 'Deleted $count productivity record${count == 1 ? '' : 's'}.');
+    } on ApiException catch (e) {
+      if (mounted) _showHistoryMessage(context, e.message);
+    } catch (_) {
+      if (mounted) _showHistoryMessage(context, 'Could not delete productivity history. Please try again.');
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     if (_loading) {
@@ -570,6 +675,9 @@ class _ProductivityHistoryTabState
           if (_error != null)
             ErrorBanner(_error!, onRetry: _load),
 
+          if (_records.isNotEmpty)
+            _deleteAllHistoryAction(onPressed: _deleteAllRecords),
+
           if (_records.isEmpty && _error == null)
             const _EmptyHistory(
               icon: Icons.grass_rounded,
@@ -577,22 +685,347 @@ class _ProductivityHistoryTabState
             ),
 
           for (final r in _records)
-            _ProductivityRecordCard(record: r),
+            _ProductivityRecordCard(record: r, onDelete: () => _deleteRecord(r)),
         ],
       ),
     );
   }
 }
+// ==========================================
+// YIELD PREDICTION HISTORY
+// ==========================================
 
+class _YieldPredictionHistoryTab extends StatefulWidget {
+  final int farmId;
+
+  const _YieldPredictionHistoryTab({
+    required this.farmId,
+  });
+
+  @override
+  State<_YieldPredictionHistoryTab> createState() =>
+      _YieldPredictionHistoryTabState();
+}
+
+class _YieldPredictionHistoryTabState
+    extends State<_YieldPredictionHistoryTab> {
+  bool _loading = true;
+  String? _error;
+  List<Map<String, dynamic>> _records = [];
+
+  @override
+  void initState() {
+    super.initState();
+    _loadHistory();
+  }
+
+  @override
+  void didUpdateWidget(covariant _YieldPredictionHistoryTab oldWidget) {
+    super.didUpdateWidget(oldWidget);
+
+    if (oldWidget.farmId != widget.farmId) {
+      _loadHistory();
+    }
+  }
+
+  Future<void> _loadHistory() async {
+    setState(() {
+      _loading = true;
+      _error = null;
+    });
+
+    try {
+      final response = await ApiClient.instance.get(
+        '/predictions/history',
+        query: {
+          'farm_id': widget.farmId,
+        },
+      );
+
+      if (!mounted) return;
+
+      setState(() {
+        _records = (response as List)
+            .map((e) => Map<String, dynamic>.from(e as Map))
+            .toList();
+        _loading = false;
+      });
+    } on ApiException catch (e) {
+      if (!mounted) return;
+
+      setState(() {
+        _error = e.message;
+        _loading = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+
+      setState(() {
+        _error = 'Failed to load yield prediction history.';
+        _loading = false;
+      });
+    }
+  }
+
+  Future<void> _deleteRecord(Map<String, dynamic> record) async {
+    if (!await _confirmHistoryDelete(context)) return;
+    try {
+      await ApiClient.instance.delete('/predictions/history/${record['prediction_id']}');
+      if (!mounted) return;
+      await _loadHistory();
+      if (mounted) _showHistoryMessage(context, 'Yield prediction record deleted.');
+    } on ApiException catch (e) {
+      if (mounted) _showHistoryMessage(context, e.message);
+    } catch (_) {
+      if (mounted) _showHistoryMessage(context, 'Could not delete this history record. Please try again.');
+    }
+  }
+
+  Future<void> _deleteAllRecords() async {
+    if (!await _confirmDeleteAllHistory(context, 'yield prediction') || !mounted) return;
+    try {
+      final result = await ApiClient.instance.delete(
+        '/predictions/history/farm/${widget.farmId}',
+      );
+      if (!mounted) return;
+      final count = _historyDeletedCount(result);
+      await _loadHistory();
+      if (mounted) _showHistoryMessage(context, 'Deleted $count yield prediction record${count == 1 ? '' : 's'}.');
+    } on ApiException catch (e) {
+      if (mounted) _showHistoryMessage(context, e.message);
+    } catch (_) {
+      if (mounted) _showHistoryMessage(context, 'Could not delete yield history. Please try again.');
+    }
+  }
+
+  Widget _metric(String label, String value, IconData icon) {
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 8),
+      child: Row(
+        children: [
+          Icon(
+            icon,
+            color: primaryGreen,
+            size: 22,
+          ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Text(
+              label,
+              style: const TextStyle(
+                color: Color(0xFF405C4C),
+                fontSize: 14,
+              ),
+            ),
+          ),
+          Flexible(
+            child: Text(
+              value,
+              textAlign: TextAlign.end,
+              style: const TextStyle(
+                color: Color(0xFF17251E),
+                fontSize: 14,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _predictionCard(Map<String, dynamic> record) {
+    final profit = record['projected_profit'];
+
+    return Container(
+      margin: const EdgeInsets.only(bottom: 18),
+      padding: const EdgeInsets.all(20),
+      decoration: BoxDecoration(
+        gradient: const LinearGradient(
+          colors: [
+            Color(0xFFF0F8EF),
+            Color(0xFFE5F2E3),
+          ],
+        ),
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(
+          color: const Color(0xFFD5E8D4),
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: forestGreen.withOpacity(0.08),
+            blurRadius: 12,
+            offset: const Offset(0, 5),
+          ),
+        ],
+      ),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 55,
+                height: 55,
+                decoration: BoxDecoration(
+                  color: const Color(0xFFD9EED5),
+                  borderRadius: BorderRadius.circular(15),
+                ),
+                child: const Icon(
+                  Icons.agriculture_rounded,
+                  color: primaryGreen,
+                  size: 32,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      '${record['crop_type'] ?? 'Unknown Crop'}',
+                      style: const TextStyle(
+                        color: darkGreen,
+                        fontSize: 20,
+                        fontWeight: FontWeight.w800,
+                      ),
+                    ),
+                    Text(
+                      'Prediction #${record['prediction_id'] ?? 'â€”'}',
+                      style: const TextStyle(
+                        color: Colors.grey,
+                        fontSize: 12,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              IconButton(
+                tooltip: 'Delete record',
+                onPressed: () => _deleteRecord(record),
+                icon: const Icon(Icons.delete_outline_rounded, color: primaryGreen),
+              ),
+            ],
+          ),
+
+          const SizedBox(height: 20),
+
+          _metric(
+            'Farm Area',
+            '${record['area_hectares'] ?? 'â€”'} hectares',
+            Icons.landscape_rounded,
+          ),
+                    _metric(
+            'Planting Date',
+            record['planting_date']?.toString() ?? 'Not available',
+            Icons.calendar_today_rounded,
+          ),
+
+          
+
+          _metric(
+            'Predicted Yield / Hectare',
+            '${record['predicted_sacks_per_hectare'] ?? 'â€”'} sacks',
+            Icons.grass_rounded,
+          ),
+
+          _metric(
+            'Predicted Total Yield',
+            '${record['predicted_total_sacks'] ?? 'â€”'} sacks',
+            Icons.inventory_2_rounded,
+          ),
+
+          if (profit != null) ...[
+            const Divider(height: 25),
+
+            _metric(
+              'Projected Profit',
+              'â‚±${_toDouble(profit).toStringAsFixed(2)}',
+              Icons.payments_rounded,
+            ),
+          ],
+
+          const SizedBox(height: 12),
+
+          Text(
+            'Saved: ${_date(record['created_at'])}',
+            style: const TextStyle(
+              color: Colors.grey,
+              fontSize: 12,
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    if (_loading) {
+      return const Center(
+        child: CircularProgressIndicator(
+          color: primaryGreen,
+        ),
+      );
+    }
+
+    if (_error != null) {
+      return RefreshIndicator(
+        onRefresh: _loadHistory,
+        color: primaryGreen,
+        child: ListView(
+          physics: const AlwaysScrollableScrollPhysics(),
+          padding: const EdgeInsets.all(24),
+          children: [
+            ErrorBanner(
+              _error!,
+              onRetry: _loadHistory,
+            ),
+          ],
+        ),
+      );
+    }
+
+    if (_records.isEmpty) {
+      return ListView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.all(24),
+        children: const [
+          _EmptyHistory(
+            icon: Icons.insights_rounded,
+            message: 'No yield prediction history found.',
+          ),
+        ],
+      );
+    }
+
+    return RefreshIndicator(
+      onRefresh: _loadHistory,
+      color: primaryGreen,
+      child: ListView(
+        physics: const AlwaysScrollableScrollPhysics(),
+        padding: const EdgeInsets.all(24),
+        children: [
+          if (_records.isNotEmpty)
+            _deleteAllHistoryAction(onPressed: _deleteAllRecords),
+          for (final record in _records)
+            _predictionCard(record),
+        ],
+      ),
+    );
+  }
+}
 // ==========================================
 // PRODUCTIVITY RECORD CARD
 // ==========================================
 
 class _ProductivityRecordCard extends StatelessWidget {
   final Map<String, dynamic> record;
+  final VoidCallback onDelete;
 
   const _ProductivityRecordCard({
     required this.record,
+    required this.onDelete,
   });
 
   @override
@@ -643,6 +1076,11 @@ class _ProductivityRecordCard extends StatelessWidget {
                   color: Color(0xFFB8D8B7),
                 ),
               ),
+              IconButton(
+                tooltip: 'Delete record',
+                onPressed: onDelete,
+                icon: const Icon(Icons.delete_outline_rounded, color: primaryGreen),
+              ),
             ],
           ),
 
@@ -677,7 +1115,7 @@ class _ProductivityRecordCard extends StatelessWidget {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              '${record['crop_name'] ?? 'Crop'} • ${record['harvest_date'] ?? ''}',
+                              '${record['crop_name'] ?? 'Crop'}',
                               style: const TextStyle(
                                 color: darkGreen,
                                 fontSize: 22,
@@ -772,6 +1210,16 @@ class _ProductivityMetrics extends StatelessWidget {
   Widget build(BuildContext context) {
     final items = [
       _MetricData(
+        Icons.calendar_today_rounded,
+        'Planting Date',
+        _dateOnly(record['planting_date']),
+      ),
+      _MetricData(
+        Icons.event_available_rounded,
+        'Harvest Date',
+        _dateOnly(record['harvest_date']),
+      ),
+      _MetricData(
         Icons.grass_rounded,
         'Harvested Quantity',
         '${record['harvested_sacks'] ?? '—'} sacks',
@@ -806,39 +1254,40 @@ class _ProductivityMetrics extends StatelessWidget {
       );
     }
 
-    return Row(
-      children: [
-        Expanded(
-          child: Column(
-            children: [
-              for (final item in items.take(2))
-                _ProductivityMetric(
-                  icon: item.icon,
-                  label: item.label,
-                  value: item.value,
-                ),
-            ],
+    return IntrinsicHeight(
+      child: Row(
+        children: [
+          Expanded(
+            child: Column(
+              children: [
+                for (final item in items.take(3))
+                  _ProductivityMetric(
+                    icon: item.icon,
+                    label: item.label,
+                    value: item.value,
+                  ),
+              ],
+            ),
           ),
-        ),
-        Container(
-          width: 1,
-          height: 130,
-          margin: const EdgeInsets.symmetric(horizontal: 15),
-          color: const Color(0xFFB8D8B7),
-        ),
-        Expanded(
-          child: Column(
-            children: [
-              for (final item in items.skip(2))
-                _ProductivityMetric(
-                  icon: item.icon,
-                  label: item.label,
-                  value: item.value,
-                ),
-            ],
+          Container(
+            width: 1,
+            margin: const EdgeInsets.symmetric(horizontal: 15),
+            color: const Color(0xFFB8D8B7),
           ),
-        ),
-      ],
+          Expanded(
+            child: Column(
+              children: [
+                for (final item in items.skip(3))
+                  _ProductivityMetric(
+                    icon: item.icon,
+                    label: item.label,
+                    value: item.value,
+                  ),
+              ],
+            ),
+          ),
+        ],
+      ),
     );
   }
 }
@@ -1080,6 +1529,19 @@ class _EmptyHistory extends StatelessWidget {
 // ==========================================
 // DATE FORMAT
 // ==========================================
+String _dateOnly(dynamic value) {
+  if (value == null || value.toString().trim().isEmpty) {
+    return 'Not available';
+  }
+
+  final date = value.toString().trim();
+
+  if (date.length >= 10) {
+    return date.substring(0, 10);
+  }
+
+  return date;
+}
 
 double _toDouble(dynamic value) {
   if (value == null) return 0;
@@ -1092,13 +1554,110 @@ String _date(dynamic value) {
     return 'Not available';
   }
 
-  final parsed = DateTime.tryParse(value.toString());
+  var timestamp = value.toString().replaceFirst(' ', 'T');
+  if (!RegExp(r'(Z|[+-]\d\d:?\d\d)$').hasMatch(timestamp)) {
+    timestamp = '${timestamp}Z';
+  }
+  final utc = DateTime.tryParse(timestamp)?.toUtc();
+  if (utc == null) return value.toString();
+  final manila = utc.add(const Duration(hours: 8));
 
-  if (parsed == null) return value.toString();
+  return '${manila.year}-'
+      '${manila.month.toString().padLeft(2, '0')}-'
+      '${manila.day.toString().padLeft(2, '0')} '
+      '${manila.hour.toString().padLeft(2, '0')}:'
+      '${manila.minute.toString().padLeft(2, '0')}';
+}
 
-  return '${parsed.year}-'
-      '${parsed.month.toString().padLeft(2, '0')}-'
-      '${parsed.day.toString().padLeft(2, '0')} '
-      '${parsed.hour.toString().padLeft(2, '0')}:'
-      '${parsed.minute.toString().padLeft(2, '0')}';
+String _weatherRecordDate(dynamic value) {
+  if (value == null || value.toString().isEmpty) return 'Not available';
+
+  var timestamp = value.toString().replaceFirst(' ', 'T');
+  if (!RegExp(r'(Z|[+-]\d\d:?\d\d)$').hasMatch(timestamp)) {
+    timestamp = '${timestamp}Z';
+  }
+  final utc = DateTime.tryParse(timestamp)?.toUtc();
+  if (utc == null) return value.toString();
+
+  final manila = utc.add(const Duration(hours: 8));
+  return '${manila.year}-'
+      '${manila.month.toString().padLeft(2, '0')}-'
+      '${manila.day.toString().padLeft(2, '0')} '
+      '${manila.hour.toString().padLeft(2, '0')}:'
+      '${manila.minute.toString().padLeft(2, '0')}';
+}
+
+Future<bool> _confirmHistoryDelete(BuildContext context) async {
+  return await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: const Text('Delete history record?'),
+          content: const Text(
+            'Are you sure you want to delete this history record?',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text('Cancel'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: const Text('Delete'),
+            ),
+          ],
+        ),
+      ) ??
+      false;
+}
+
+Future<bool> _confirmDeleteAllHistory(
+  BuildContext context,
+  String section,
+) async {
+  return await showDialog<bool>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: Text('Delete all $section history?'),
+          content: Text(
+            'Are you sure you want to permanently delete all $section history records for this farm?',
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: const Text('Cancel'),
+            ),
+            TextButton(
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              style: TextButton.styleFrom(foregroundColor: Colors.red.shade700),
+              child: const Text('Delete All'),
+            ),
+          ],
+        ),
+      ) ??
+      false;
+}
+
+Widget _deleteAllHistoryAction({required VoidCallback onPressed}) {
+  return Align(
+    alignment: Alignment.centerRight,
+    child: TextButton.icon(
+      onPressed: onPressed,
+      icon: const Icon(Icons.delete_sweep_outlined),
+      label: const Text('Delete All'),
+      style: TextButton.styleFrom(foregroundColor: Colors.red.shade700),
+    ),
+  );
+}
+
+int _historyDeletedCount(dynamic result) {
+  if (result is Map && result['deleted_count'] is num) {
+    return (result['deleted_count'] as num).toInt();
+  }
+  return 0;
+}
+
+void _showHistoryMessage(BuildContext context, String message) {
+  ScaffoldMessenger.of(context)
+    ..hideCurrentSnackBar()
+    ..showSnackBar(SnackBar(content: Text(message)));
 }

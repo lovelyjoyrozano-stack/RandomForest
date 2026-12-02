@@ -1,18 +1,29 @@
 import 'dart:async';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 
 import '../core/api_client.dart';
 import '../core/farm_store.dart';
 import '../core/format.dart';
 import '../core/theme.dart';
 import '../widgets/common.dart';
+import '../widgets/navigation_sidebar.dart';
 
 const _kDeep = Color(0xFF0E4D32);
 const _kMuted = Color(0xFF5B6B62);
 const _kBg = Color(0xFFF3F8F4);
 const _kBorder = Color(0xFFDCEBDD);
 const _kTint = Color(0xFFE6F2E8);
+
+enum ClimateMobileSection { weather, recommendation, recentReadings }
+enum ClimateInnerTab {
+  currentWeather,
+  heatWarning,
+  forecast,
+  recommendation,
+  recentReadings,
+}
 
 const _months = [
   'Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun',
@@ -38,14 +49,22 @@ DateTime? _parseUtc(String? s) {
 }
 
 class ClimateScreen extends StatefulWidget {
-  const ClimateScreen({super.key});
+  const ClimateScreen({
+    super.key,
+    this.isActive = true,
+    this.mobileSection,
+  });
+
+  final bool isActive;
+  final ClimateMobileSection? mobileSection;
 
   @override
-  State<ClimateScreen> createState() => _ClimateScreenState();
+  ClimateScreenState createState() => ClimateScreenState();
 }
 
-class _ClimateScreenState extends State<ClimateScreen> {
+class ClimateScreenState extends State<ClimateScreen> {
   final FarmStore store = FarmStore.instance;
+  ClimateInnerTab _selectedTab = ClimateInnerTab.currentWeather;
 
   // Everything on this screen re-fetches at this interval (backend caches 60s).
   static const Duration _refreshEvery = Duration(seconds: 60);
@@ -58,13 +77,19 @@ class _ClimateScreenState extends State<ClimateScreen> {
   Map<String, dynamic>? _weather;
   DateTime? _lastUpdated;
   Timer? _timer;
+  int _loadRequestId = 0;
 
   @override
   void initState() {
     super.initState();
-    if (store.selected != null) _load();
+    if (store.selected != null) _load(saveReading: widget.isActive);
     _timer = Timer.periodic(_refreshEvery, (_) {
-      if (mounted && store.selected != null && !_loading) _load(silent: true);
+      if (mounted &&
+          widget.isActive &&
+          store.selected != null &&
+          !_loading) {
+        _load(silent: true, saveReading: true);
+      }
     });
   }
 
@@ -142,27 +167,52 @@ class _ClimateScreenState extends State<ClimateScreen> {
 }
 
 
-  Future<void> _load({bool silent = false}) async {
+  Future<void> loadAndSaveOnOpen() => _load(saveReading: true);
+
+  Future<void> _load({bool silent = false, bool saveReading = false}) async {
     final farm = store.selected;
     if (farm == null) return;
+    final requestId = ++_loadRequestId;
 
     setState(() {
       _loading = true;
       if (!silent) _error = null;
     });
     try {
+      final current = Map<String, dynamic>.from(
+        await ApiClient.instance
+                .get('/climate/current-weather', query: {'farm_id': farm.id})
+            as Map,
+      );
+
+      final adviceQuery = <String, dynamic>{
+        'farm_id': farm.id,
+        'save_reading': false,
+      };
+      if (current['temperature_celsius'] != null &&
+          current['humidity_percent'] != null &&
+          current['rainfall_mm'] != null &&
+          current['weather_condition'] != null &&
+          current['weather_main'] != null) {
+        adviceQuery.addAll({
+          'current_temperature': current['temperature_celsius'],
+          'current_humidity': current['humidity_percent'],
+          'current_rainfall': current['rainfall_mm'],
+          'current_condition': current['weather_condition'],
+          'current_main': current['weather_main'],
+        });
+      }
+
       final results = await Future.wait([
-        ApiClient.instance
-            .get('/climate/planting-advice', query: {'farm_id': farm.id}),
-        ApiClient.instance
-            .get('/climate/current-weather', query: {'farm_id': farm.id}),
-        ApiClient.instance
-            .get('/climate/history', query: {'farm_id': farm.id, 'limit': 7}),
+        ApiClient.instance.get('/climate/planting-advice', query: adviceQuery),
+        ApiClient.instance.get('/climate/recent', query: {
+          'farm_id': farm.id,
+        }),
       ]);
       final advice = Map<String, dynamic>.from(results[0] as Map);
-      final current = Map<String, dynamic>.from(results[1] as Map);
-      final historyData = results[2] as Map;
-      if (!mounted) return;
+      final historyData = results[1] as Map;
+
+      if (!mounted || requestId != _loadRequestId) return;
       setState(() {
         _advice = advice;
         _forecasts = (advice['forecasts'] as List? ?? [])
@@ -172,15 +222,87 @@ class _ClimateScreenState extends State<ClimateScreen> {
             .map((e) => Map<String, dynamic>.from(e as Map))
             .toList();
         _weather = current;
-        _lastUpdated = DateTime.now();
+        _lastUpdated = DateTime.now().toUtc().add(const Duration(hours: 8));
         _error = null;
       });
+
+      if (saveReading && widget.isActive) {
+        double? number(dynamic value) => value is num
+            ? value.toDouble()
+            : double.tryParse(value?.toString() ?? '');
+
+        final temperature = number(current['temperature_celsius']);
+        final rainfall = number(current['rainfall_mm']);
+        final humidity = number(current['humidity_percent']);
+        final windSpeed = number(current['wind_speed_ms']);
+        final rainProbability =
+            number(advice['maximum_rain_probability_percent']);
+        final condition = current['weather_condition']?.toString().trim();
+        if (temperature != null &&
+            rainfall != null &&
+            humidity != null &&
+            windSpeed != null &&
+            rainProbability != null &&
+            condition != null &&
+            condition.isNotEmpty &&
+            mounted &&
+            requestId == _loadRequestId &&
+            widget.isActive) {
+          final saveResponse = await ApiClient.instance.post(
+            '/climate/assess',
+            body: {
+              'farm_id': farm.id,
+              'temperature': temperature,
+              'rainfall': rainfall,
+              'humidity': humidity,
+              'wind_speed_ms': windSpeed,
+              'weather_condition': condition,
+              'rain_probability': rainProbability,
+            },
+          );
+          final saved = Map<String, dynamic>.from(saveResponse as Map);
+          if (mounted && requestId == _loadRequestId && widget.isActive) {
+            setState(() {
+              _weather = {
+                ...current,
+                'recorded_at': saved['created_at'],
+                'farm_location': saved['farm_location'] ?? current['farm_location'],
+              };
+            });
+          }
+          final savedHistory = await ApiClient.instance.get(
+            '/climate/recent',
+            query: {'farm_id': farm.id},
+          ) as Map;
+          if (mounted && requestId == _loadRequestId && widget.isActive) {
+            setState(() {
+              _history = (savedHistory['readings'] as List? ?? [])
+                  .map((e) => Map<String, dynamic>.from(e as Map))
+                  .toList();
+            });
+          }
+        }
+      }
     } on ApiException catch (e) {
-      if (mounted && !silent) setState(() => _error = e.message);
+      if (mounted && requestId == _loadRequestId && !silent) {
+        setState(() => _error = e.message);
+      }
     } finally {
-      if (mounted) setState(() => _loading = false);
+      if (mounted && requestId == _loadRequestId) {
+        setState(() => _loading = false);
+      }
     }
   }
+
+DateTime? _parseManila(String? value) {
+  if (value == null || value.isEmpty) return null;
+  var normalized = value.replaceFirst(' ', 'T');
+  if (!RegExp(r'(Z|[+-]\d\d:?\d\d)$').hasMatch(normalized)) {
+    normalized = '${normalized}Z';
+  }
+  final utc = DateTime.tryParse(normalized)?.toUtc();
+  return utc?.add(const Duration(hours: 8));
+}
 
   void _onFarmChanged() {
     setState(() {
@@ -189,7 +311,7 @@ class _ClimateScreenState extends State<ClimateScreen> {
       _forecasts = [];
       _history = [];
     });
-    _load();
+    _load(saveReading: widget.isActive);
   }
 
   // Display only readings saved within the last 24 hours.
@@ -286,16 +408,154 @@ Widget _heatWarningPanel() {
     ),
   );
 }
-  // ───────────────────────── build ─────────────────────────
+
+Widget _innerNavigation() {
+  Widget tab(
+    ClimateInnerTab value,
+    String label,
+    IconData icon,
+  ) {
+    final selected = _selectedTab == value;
+
+    return Padding(
+      padding: const EdgeInsets.only(right: 8),
+      child: InkWell(
+        onTap: () {
+          setState(() {
+            _selectedTab = value;
+          });
+        },
+        borderRadius: BorderRadius.circular(12),
+        child: Container(
+          padding: const EdgeInsets.symmetric(
+            horizontal: 12,
+            vertical: 11,
+          ),
+          decoration: BoxDecoration(
+            color: selected ? _kDeep : Colors.white,
+            borderRadius: BorderRadius.circular(12),
+            border: Border.all(
+              color: selected ? _kDeep : _kBorder,
+            ),
+          ),
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Icon(
+                icon,
+                size: 16,
+                color: selected ? Colors.white : _kDeep,
+              ),
+              const SizedBox(width: 6),
+              Text(
+                label,
+                maxLines: 1,
+                softWrap: false,
+                style: TextStyle(
+                  fontSize: 11,
+                  color: selected ? Colors.white : _kDeep,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  return Container(
+    width: double.infinity,
+    margin: const EdgeInsets.only(bottom: 16),
+    padding: const EdgeInsets.symmetric(
+      horizontal: 8,
+      vertical: 10,
+    ),
+    decoration: BoxDecoration(
+      color: Colors.white,
+      borderRadius: BorderRadius.circular(15),
+      border: Border.all(color: _kBorder),
+    ),
+    child: SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      physics: const BouncingScrollPhysics(),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          tab(
+            ClimateInnerTab.currentWeather,
+            'Current Weather',
+            Icons.wb_cloudy_outlined,
+          ),
+          tab(
+            ClimateInnerTab.heatWarning,
+            'Heat Warning',
+            Icons.thermostat,
+          ),
+          tab(
+            ClimateInnerTab.forecast,
+            'Forecast',
+            Icons.schedule,
+          ),
+          tab(
+            ClimateInnerTab.recommendation,
+            'General Recommendation',
+            Icons.eco_outlined,
+          ),
+          tab(
+            ClimateInnerTab.recentReadings,
+            'Recent Saved Reading',
+            Icons.history,
+          ),
+        ],
+      ),
+    ),
+  );
+}
+Widget _emptyState(String message) {
+  return _panel(
+    icon: Icons.info_outline_rounded,
+    title: 'No Data Available',
+    subtitle: 'There is currently no information to display.',
+    child: Center(
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 24),
+        child: Column(
+          children: [
+            Icon(
+              Icons.cloud_off_outlined,
+              size: 42,
+              color: _kMuted.withValues(alpha: 0.7),
+            ),
+            const SizedBox(height: 10),
+            Text(
+              message,
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                color: _kMuted,
+                fontSize: 13,
+              ),
+            ),
+          ],
+        ),
+      ),
+    ),
+  );
+}
+
+// ───────────────────────── build ─────────────────────────
 
   @override
   Widget build(BuildContext context) {
   return Scaffold(
+      drawer: cropWiseFeatureDrawerForPlatform(context),
   body: Stack(
     children: [
       Positioned.fill(
   child: Image.asset(
-     'assets/images/climate_monitoring.png',
+     kIsWeb
+         ? 'assets/images/climate_monitoring.png'
+         : 'assets/images/dashboard_field.png',
     fit: BoxFit.cover,
     errorBuilder: (_, _, _) => Container(
       color:  _kBg,
@@ -308,34 +568,128 @@ Widget _heatWarningPanel() {
           listenable: store,
           builder: (context, _) {
             if (store.selected == null) {
-              return const Center(child: Text('Register a farm first.'));
+              return Column(
+                children: [
+                  if (!isCropWiseMobilePlatform)
+                    Align(
+                      alignment: Alignment.centerLeft,
+                      child: Builder(
+                        builder: (menuContext) => IconButton(
+                          tooltip: 'Open navigation menu',
+                          onPressed: () =>
+                              Scaffold.of(menuContext).openDrawer(),
+                          icon: const Icon(Icons.menu_rounded, color: _kDeep),
+                        ),
+                      ),
+                    ),
+                  const Expanded(
+                    child: Center(child: Text('Register a farm first.')),
+                  ),
+                ],
+              );
             }
             return RefreshIndicator(
-              onRefresh: _load,
+              onRefresh: () => _load(saveReading: widget.isActive),
               child: LayoutBuilder(builder: (context, c) {
                 final wide = c.maxWidth >= 820;
+                final section = isCropWiseMobilePlatform
+    ? null
+    : widget.mobileSection;
+                final showWeather = section == null || section == ClimateMobileSection.weather;
+                final showRecommendation = section == null || section == ClimateMobileSection.recommendation;
+                final showRecentReadings = section == null || section == ClimateMobileSection.recentReadings;
                 return ListView(
                   physics: const AlwaysScrollableScrollPhysics(),
-                  padding: EdgeInsets.all(wide ? 24 : (c.maxWidth < 380 ? 10 : 14)),
+                  padding: EdgeInsets.all(wide ? 24 : 16),
                   children: [
-                    _header(wide),
-                    const SizedBox(height: 16),
-                    if (_error != null)
-                      Padding(
-                        padding: const EdgeInsets.only(bottom: 12),
-                        child: ErrorBanner(_error!, onRetry: _load),
-                      ),
-                    if (_loading && _weather == null)
-                      const Padding(
-                        padding: EdgeInsets.all(40),
-                        child: Center(child: CircularProgressIndicator()),
-                      ),
-                    if (_weather != null) _currentWeatherPanel(_weather!, wide),
-                    if (_weather != null) _heatWarningPanel(),
-                    if (_forecasts.isNotEmpty) _forecastPanel(),
-                    if (_advice != null) _advicePanel(_advice!, wide),
-                    if (_recentHistory.isNotEmpty) _historyPanel(),
-                  ],
+  _header(wide),
+
+  const SizedBox(height: 16),
+
+  if (isCropWiseMobilePlatform && section == null) ...[
+    _innerNavigation(),
+
+    if (_error != null)
+      Padding(
+        padding: const EdgeInsets.only(bottom: 12),
+        child: ErrorBanner(
+          _error!,
+          onRetry: () => _load(saveReading: widget.isActive),
+        ),
+      ),
+
+    if (_loading && _weather == null)
+      const Padding(
+        padding: EdgeInsets.all(40),
+        child: Center(child: CircularProgressIndicator()),
+      ),
+
+   if (_selectedTab == ClimateInnerTab.currentWeather) ...[
+  if (_weather != null)
+    _currentWeatherPanel(_weather!, wide)
+  else if (!_loading)
+    _emptyState('No current weather data available.'),
+],
+
+if (_selectedTab == ClimateInnerTab.heatWarning) ...[
+  if (_weather?['temperature_celsius'] != null)
+    _heatWarningPanel()
+  else if (!_loading)
+    _emptyState('No heat warning data available.'),
+],
+
+if (_selectedTab == ClimateInnerTab.forecast) ...[
+  if (_forecasts.isNotEmpty)
+    _forecastPanel()
+  else if (!_loading)
+    _emptyState('No forecast available.'),
+],
+
+if (_selectedTab == ClimateInnerTab.recommendation) ...[
+  if (_advice != null)
+    _advicePanel(_advice!, wide)
+  else if (!_loading)
+    _emptyState('No planting recommendation available.'),
+],
+
+if (_selectedTab == ClimateInnerTab.recentReadings) ...[
+  if (_recentHistory.isNotEmpty)
+    _historyPanel()
+  else if (!_loading)
+    _emptyState('No recent saved readings.'),
+],
+  ] else ...[
+    if (_error != null)
+      Padding(
+        padding: const EdgeInsets.only(bottom: 12),
+        child: ErrorBanner(
+          _error!,
+          onRetry: () => _load(saveReading: widget.isActive),
+        ),
+      ),
+
+    if (_loading && _weather == null)
+      const Padding(
+        padding: EdgeInsets.all(40),
+        child: Center(child: CircularProgressIndicator()),
+      ),
+
+    if (showWeather && _weather != null)
+      _currentWeatherPanel(_weather!, wide),
+
+    if (showWeather && _weather != null)
+      _heatWarningPanel(),
+
+    if (showWeather && _forecasts.isNotEmpty)
+      _forecastPanel(),
+
+    if (showRecommendation && _advice != null)
+      _advicePanel(_advice!, wide),
+
+    if (showRecentReadings && _recentHistory.isNotEmpty)
+      _historyPanel(),
+  ],
+],
                 );
               }),
             );
@@ -353,20 +707,29 @@ Widget _heatWarningPanel() {
     final title = Row(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
-        
-        const Expanded(
+        if (!isCropWiseMobilePlatform) ...[
+          Builder(
+            builder: (menuContext) => IconButton(
+              tooltip: 'Open navigation menu',
+              onPressed: () => Scaffold.of(menuContext).openDrawer(),
+              icon: const Icon(Icons.menu_rounded, color: _kDeep),
+            ),
+          ),
+          const SizedBox(width: 8),
+        ],
+        Expanded(
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
               Text('Climate Monitoring',
                   style: TextStyle(
-                      fontSize: 26,
+                      fontSize: wide ? 26 : 22,
                       fontWeight: FontWeight.bold,
                       color: _kDeep)),
               SizedBox(height: 4),
               Text(
                 'Monitor weather conditions and forecasts to make better farming decisions.',
-                style: TextStyle(color: _kMuted),
+                style: TextStyle(color: _kMuted, fontSize: wide ? 14 : 12, height: 1.35),
               ),
             ],
           ),
@@ -375,7 +738,9 @@ Widget _heatWarningPanel() {
     );
 
     final refresh = OutlinedButton.icon(
-      onPressed: _loading ? null : _load,
+      onPressed: _loading
+          ? null
+          : () => _load(saveReading: widget.isActive),
       icon: _loading
           ? const SizedBox(
               width: 16,
@@ -421,64 +786,102 @@ Widget _heatWarningPanel() {
 
   // ───────────────────────── panels ─────────────────────────
 
-  Widget _panel({
-    required IconData icon,
-    required String title,
-    required String subtitle,
-    Widget? trailing,
-    required Widget child,
-  }) {
-    return Container(
-      margin: const EdgeInsets.only(bottom: 16),
-      padding: const EdgeInsets.all(18),
-      decoration: BoxDecoration(
-        gradient: const LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [Colors.white, Color(0xFFEFF7F1)],
-        ),
-        borderRadius: BorderRadius.circular(18),
-        border: Border.all(color: _kBorder),
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            children: [
-              Icon(icon, size: 34, color: _kDeep),
-              const SizedBox(width: 12),
-              Expanded(
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Text(title,
-                        style: const TextStyle(
-                            fontSize: 20,
-                            fontWeight: FontWeight.bold,
-                            color: _kDeep)),
-                    Text(subtitle,
-                        style: const TextStyle(fontSize: 12, color: _kMuted)),
-                  ],
-                ),
-              ),
-              ?trailing,
-            ],
+  
+Widget _panel({
+  required IconData icon,
+  required String title,
+  required String subtitle,
+  Widget? trailing,
+  required Widget child,
+}) {
+  return LayoutBuilder(
+    builder: (context, constraints) {
+      final isSmallScreen = constraints.maxWidth < 400;
+
+      return Container(
+        margin: const EdgeInsets.only(bottom: 16),
+        padding: EdgeInsets.all(isSmallScreen ? 14 : 18),
+        decoration: BoxDecoration(
+          gradient: const LinearGradient(
+            begin: Alignment.topLeft,
+            end: Alignment.bottomRight,
+            colors: [Colors.white, Color(0xFFEFF7F1)],
           ),
-          const SizedBox(height: 16),
-          child,
-        ],
-      ),
-    );
-  }
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(color: _kBorder),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Icon(
+                  icon,
+                  size: isSmallScreen ? 28 : 34,
+                  color: _kDeep,
+                ),
+                const SizedBox(width: 12),
+                Expanded(
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        title,
+                        softWrap: true,
+                        style: TextStyle(
+                          fontSize: isSmallScreen ? 18 : 20,
+                          fontWeight: FontWeight.bold,
+                          color: _kDeep,
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                      Text(
+                        subtitle,
+                        softWrap: true,
+                        style: const TextStyle(
+                          fontSize: 12,
+                          color: _kMuted,
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ],
+            ),
+
+            if (trailing != null) ...[
+              const SizedBox(height: 12),
+              Align(
+                alignment: Alignment.centerRight,
+                child: trailing,
+              ),
+            ],
+
+            const SizedBox(height: 16),
+            child,
+          ],
+        ),
+      );
+    },
+  );
+}
+
 
   // ── Current weather ──
 
   Widget _currentWeatherPanel(Map<String, dynamic> w, bool wide) {
     final main = w['weather_main']?.toString();
     final observed = w['observed_at'];
-    final updated = observed is num
-        ? DateTime.fromMillisecondsSinceEpoch(observed.toInt() * 1000)
-        : _lastUpdated;
+    final recordedAt = _parseManila(w['recorded_at']?.toString());
+    final updated = recordedAt ??
+        (observed is num
+            ? DateTime.fromMillisecondsSinceEpoch(
+                    observed.toInt() * 1000,
+                    isUtc: true,
+                  )
+                  .add(const Duration(hours: 8))
+            : _lastUpdated);
 
     final temperature = Row(
       mainAxisSize: MainAxisSize.min,
@@ -538,7 +941,9 @@ Widget _heatWarningPanel() {
       ],
     );
 
-    final photo = _fieldPhoto(w['city']?.toString() ?? '');
+    final photo = _fieldPhoto(
+      w['farm_location']?.toString() ?? w['city']?.toString() ?? '',
+    );
 
     return _panel(
       icon: Icons.wb_cloudy_outlined,
@@ -1186,90 +1591,275 @@ Widget _advicePanel(Map<String, dynamic> a, bool wide) {
 // ── History ──
 
   Widget _historyPanel() {
-    const head = TextStyle(
-        fontSize: 12, fontWeight: FontWeight.w600, color: _kDeep);
+  const head = TextStyle(
+    fontSize: 12,
+    fontWeight: FontWeight.w600,
+    color: _kDeep,
+  );
 
-    Widget row(List<Widget> cells, {Color? bg}) => Container(
-          color: bg,
-          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 12),
-          child: Row(children: cells),
-        );
-
+  // Mobile card layout
+  if (isCropWiseMobilePlatform) {
     return _panel(
       icon: Icons.history,
       title: 'Recent Saved Readings',
       subtitle: 'Readings saved within the last 24 hours',
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(12),
-        child: Container(
-          decoration: BoxDecoration(
-            color: Colors.white,
-            border: Border.all(color: _kBorder),
-            borderRadius: BorderRadius.circular(12),
-          ),
-          child: Column(
-            children: [
-              row(const [
-                Expanded(flex: 4, child: Text('Date & Time', style: head)),
-                Expanded(flex: 4, child: Text('Weather', style: head)),
-                Expanded(flex: 2, child: Text('Temp', style: head)),
-                Expanded(flex: 2, child: Text('Humidity', style: head)),
-                Expanded(flex: 2, child: Text('Rainfall', style: head)),
-              ], bg: _kTint),
-              for (final h in _recentHistory)
-                Column(
-                  children: [
-                    const Divider(height: 1, color: _kBorder),
-                    row([
-                      Expanded(
-                        flex: 4,
-                        child: Text(
-                          () {
-                            final t = _parseUtc(h['created_at']?.toString());
-                            return t == null ? '-' : _fmtDateTime(t);
-                          }(),
-                          style: const TextStyle(fontSize: 12),
-                        ),
-                      ),
-                      Expanded(
-                        flex: 4,
-                        child: Row(
-                          children: [
-                           _weatherIconWidget(
-  h['weather_condition']?.toString(),
-  size: 20,
-),
-                            const SizedBox(width: 6),
-                            Expanded(
-                              child: Text(
-                                capitalize(
-                                    h['weather_condition']?.toString() ?? ''),
-                                style: const TextStyle(fontSize: 12),
-                                overflow: TextOverflow.ellipsis,
+      child: Column(
+        children: [
+          for (int i = 0; i < _recentHistory.length; i++) ...[
+            if (i > 0) const SizedBox(height: 12),
+
+            Builder(
+              builder: (context) {
+                final h = _recentHistory[i];
+                final t = _parseManila(
+                  h['created_at']?.toString(),
+                );
+
+                return Container(
+                  width: double.infinity,
+                  padding: const EdgeInsets.all(14),
+                  decoration: BoxDecoration(
+                    color: Colors.white,
+                    borderRadius: BorderRadius.circular(14),
+                    border: Border.all(color: _kBorder),
+                  ),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Row(
+                        children: [
+                          const Icon(
+                            Icons.calendar_today_rounded,
+                            color: _kDeep,
+                            size: 17,
+                          ),
+                          const SizedBox(width: 8),
+                          Expanded(
+                            child: Text(
+                              t == null ? '-' : _fmtDateTime(t),
+                              style: const TextStyle(
+                                color: _kDeep,
+                                fontWeight: FontWeight.bold,
+                                fontSize: 12,
                               ),
                             ),
-                          ],
-                        ),
+                          ),
+                        ],
                       ),
-                      Expanded(
-                          flex: 2,
-                          child: Text('${num1(h['temperature'])}°C',
-                              style: const TextStyle(fontSize: 12))),
-                      Expanded(
-                          flex: 2,
-                          child: Text('${num1(h['humidity'], 0)}%',
-                              style: const TextStyle(fontSize: 12))),
-                      Expanded(
-                          flex: 2,
-                          child: Text('${num1(h['rainfall'])} mm',
-                              style: const TextStyle(fontSize: 12))),
-                    ]),
-                  ],
-                ),
-            ],
-          ),
-        ),
+                      const Divider(height: 22),
+
+                      Row(
+                        children: [
+                          _weatherIconWidget(
+                            h['weather_condition']?.toString(),
+                            size: 26,
+                          ),
+                          const SizedBox(width: 9),
+                          Expanded(
+                            child: Text(
+                              capitalize(
+                                h['weather_condition']?.toString() ?? '',
+                              ),
+                              maxLines: 2,
+                              overflow: TextOverflow.ellipsis,
+                              style: const TextStyle(
+                                fontWeight: FontWeight.w600,
+                                color: _kDeep,
+                              ),
+                            ),
+                          ),
+                        ],
+                      ),
+
+                      const SizedBox(height: 14),
+
+                      Row(
+                        children: [
+                          Expanded(
+                            child: _historyMetric(
+                              Icons.thermostat,
+                              'Temperature',
+                              '${num1(h['temperature'])}°C',
+                            ),
+                          ),
+                          Expanded(
+                            child: _historyMetric(
+                              Icons.water_drop_outlined,
+                              'Humidity',
+                              '${num1(h['humidity'], 0)}%',
+                            ),
+                          ),
+                        ],
+                      ),
+
+                      const SizedBox(height: 14),
+
+                      _historyMetric(
+                        Icons.umbrella_outlined,
+                        'Rainfall',
+                        '${num1(h['rainfall'])} mm',
+                      ),
+                    ],
+                  ),
+                );
+              },
+            ),
+          ],
+        ],
       ),
     );
   }
+
+  // Original Web table layout — unchanged
+  Widget row(List<Widget> cells, {Color? bg}) => Container(
+        color: bg,
+        padding: const EdgeInsets.symmetric(
+          horizontal: 12,
+          vertical: 12,
+        ),
+        child: Row(children: cells),
+      );
+
+  return _panel(
+    icon: Icons.history,
+    title: 'Recent Saved Readings',
+    subtitle: 'Readings saved within the last 24 hours',
+    child: ClipRRect(
+      borderRadius: BorderRadius.circular(12),
+      child: Container(
+        decoration: BoxDecoration(
+          color: Colors.white,
+          border: Border.all(color: _kBorder),
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: Column(
+          children: [
+            row(const [
+              Expanded(
+                flex: 4,
+                child: Text('Date & Time', style: head),
+              ),
+              Expanded(
+                flex: 4,
+                child: Text('Weather', style: head),
+              ),
+              Expanded(
+                flex: 2,
+                child: Text('Temp', style: head),
+              ),
+              Expanded(
+                flex: 2,
+                child: Text('Humidity', style: head),
+              ),
+              Expanded(
+                flex: 2,
+                child: Text('Rainfall', style: head),
+              ),
+            ], bg: _kTint),
+
+            for (final h in _recentHistory)
+              Column(
+                children: [
+                  const Divider(height: 1, color: _kBorder),
+                  row([
+                    Expanded(
+                      flex: 4,
+                      child: Text(
+                        () {
+                          final t = _parseManila(
+                            h['created_at']?.toString(),
+                          );
+                          return t == null ? '-' : _fmtDateTime(t);
+                        }(),
+                        style: const TextStyle(fontSize: 12),
+                      ),
+                    ),
+                    Expanded(
+                      flex: 4,
+                      child: Row(
+                        children: [
+                          _weatherIconWidget(
+                            h['weather_condition']?.toString(),
+                            size: 20,
+                          ),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              capitalize(
+                                h['weather_condition']?.toString() ?? '',
+                              ),
+                              style: const TextStyle(fontSize: 12),
+                              overflow: TextOverflow.ellipsis,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                    Expanded(
+                      flex: 2,
+                      child: Text(
+                        '${num1(h['temperature'])}°C',
+                        style: const TextStyle(fontSize: 12),
+                      ),
+                    ),
+                    Expanded(
+                      flex: 2,
+                      child: Text(
+                        '${num1(h['humidity'], 0)}%',
+                        style: const TextStyle(fontSize: 12),
+                      ),
+                    ),
+                    Expanded(
+                      flex: 2,
+                      child: Text(
+                        '${num1(h['rainfall'])} mm',
+                        style: const TextStyle(fontSize: 12),
+                      ),
+                    ),
+                  ]),
+                ],
+              ),
+          ],
+        ),
+      ),
+    ),
+  );
+}
+
+Widget _historyMetric(
+  IconData icon,
+  String label,
+  String value,
+) {
+  return Row(
+    children: [
+      Icon(icon, size: 19, color: _kDeep),
+      const SizedBox(width: 7),
+      Expanded(
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              label,
+              style: const TextStyle(
+                fontSize: 10,
+                color: _kMuted,
+              ),
+            ),
+            Text(
+              value,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                fontSize: 13,
+                fontWeight: FontWeight.bold,
+                color: _kDeep,
+              ),
+            ),
+          ],
+        ),
+      ),
+    ],
+  );
+}
 }

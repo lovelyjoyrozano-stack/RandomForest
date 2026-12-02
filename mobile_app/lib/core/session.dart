@@ -31,6 +31,17 @@ class Session extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<void> updateUser(User updatedUser) async {
+    user = updatedUser;
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setString(_userKey, jsonEncode(updatedUser.toJson()));
+    } catch (_) {
+      // Keep the in-memory profile if persistent storage is unavailable.
+    }
+    notifyListeners();
+  }
+
   /// Load a saved session and check it is still valid with the server.
   /// Returns false when there is none or it has expired.
   Future<bool> restore() async {

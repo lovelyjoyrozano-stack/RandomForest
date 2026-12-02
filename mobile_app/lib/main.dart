@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 
 import 'core/api_client.dart';
 import 'core/farm_store.dart';
@@ -7,6 +8,7 @@ import 'core/theme.dart';
 import 'screens/dashboard_screen.dart';
 import 'screens/login_screen.dart';
 import 'screens/reset_password_screen.dart';
+import 'screens/welcome_screen.dart';
 
 final GlobalKey<NavigatorState> navigatorKey = GlobalKey<NavigatorState>();
 
@@ -37,6 +39,23 @@ class ClimateCropApp extends StatelessWidget {
       debugShowCheckedModeBanner: false,
       title: 'Climate and Crop Productivity',
       theme: buildTheme(),
+      builder: (context, child) {
+        final isPhone = !kIsWeb &&
+            (defaultTargetPlatform == TargetPlatform.android ||
+                defaultTargetPlatform == TargetPlatform.iOS);
+        if (!isPhone || child == null) return child ?? const SizedBox.shrink();
+        return Theme(
+          data: Theme.of(context).copyWith(scaffoldBackgroundColor: Colors.transparent),
+          child: Stack(
+            fit: StackFit.expand,
+            children: [
+              Image.asset('assets/images/dashboard_field.png', fit: BoxFit.cover),
+              const ColoredBox(color: Color(0x300B2B18)),
+              child,
+            ],
+          ),
+        );
+      },
       home: const StartupScreen(),
     );
   }
@@ -60,11 +79,16 @@ class _StartupScreenState extends State<StartupScreen> {
   Future<void> _boot() async {
     final signedIn = await Session.instance.restore();
     if (!mounted) return;
+    final isPhone = !kIsWeb &&
+        (defaultTargetPlatform == TargetPlatform.android ||
+            defaultTargetPlatform == TargetPlatform.iOS);
     final resetToken = Uri.base.queryParameters['token'] ?? _fragmentToken(Uri.base.fragment);
     Navigator.of(context).pushReplacement(MaterialPageRoute(
       builder: (_) => resetToken != null && resetToken.isNotEmpty
           ? ResetPasswordScreen(initialToken: resetToken)
-          : (signedIn ? const DashboardScreen() : const LoginScreen()),
+          : (signedIn
+              ? const DashboardScreen()
+              : (isPhone ? const WelcomeScreen() : const LoginScreen())),
     ));
   }
 

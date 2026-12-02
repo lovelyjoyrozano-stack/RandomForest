@@ -1,14 +1,22 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
+import 'package:mobile_app/screens/decision_support_screen.dart';
 
 import '../core/farm_store.dart';
 import '../core/session.dart';
 import '../core/theme.dart';
 import '../widgets/common.dart';
+import '../widgets/mobile_bottom_navigation.dart';
+import '../widgets/navigation_sidebar.dart';
 import 'climate_screen.dart';
 import 'farms_screen.dart';
 import 'login_screen.dart';
+import 'mobile_feature_sections.dart';
 import 'productivity_screen.dart';
 import 'reports_screen.dart';
+import 'profile_screen.dart';
+import 'yield_prediction_screen.dart';
+import 'welcome_screen.dart';
 
 class DashboardScreen extends StatefulWidget {
   const DashboardScreen({super.key});
@@ -19,20 +27,59 @@ class DashboardScreen extends StatefulWidget {
 
 class _DashboardScreenState extends State<DashboardScreen> {
   final FarmStore store = FarmStore.instance;
+  final GlobalKey<ClimateScreenState> _climateScreenKey =
+      GlobalKey<ClimateScreenState>();
 
   static const Color _sidebar = Color(0xFF0F3D2A);
-  static const Color _sidebarActive = Color(0xFF3F7B3F);
   static const Color _pageBg = Color(0xFFF1F6F0);
   static const Color _darkGreen = Color(0xFF124B30);
   static const Color _mutedText = Color(0xFF7D9684);
 
-  // 0 = Dashboard, 1 = Climate, 2 = Productivity, 3 = Records
+  // Desktop sidebar order: Dashboard, Climate, Productivity, Yield, Records.
+  static const int _dashboardPage = 0;
+  static const int _climatePage = 1;
+  static const int _productivityPage = 2;
+  static const int _yieldPage = 3;
+  static const int _recordsPage = 4;
+
   int _selectedIndex = 0;
+  int _mobileSelectedIndex = 0;
 
   @override
   void initState() {
     super.initState();
+    CropWiseNavigation.onNavigate = _navigateFromFeature;
     store.load();
+  }
+
+  void _navigateFromFeature(
+    BuildContext featureContext,
+    CropWiseDestination destination,
+  ) {
+    if (destination == CropWiseDestination.logout) {
+      _logout();
+      return;
+    }
+
+    if (destination == CropWiseDestination.dashboard) {
+      Navigator.of(featureContext).pushAndRemoveUntil(
+        MaterialPageRoute<void>(builder: (_) => const DashboardScreen()),
+        (_) => false,
+      );
+      return;
+    }
+
+    final screen = switch (destination) {
+      CropWiseDestination.dashboard => const DashboardScreen(),
+      CropWiseDestination.climate => const ClimateScreen(),
+      CropWiseDestination.productivity => const ProductivityScreen(),
+      CropWiseDestination.cropYield => const YieldPredictionScreen(),
+      CropWiseDestination.records => const ReportsScreen(),
+      CropWiseDestination.logout => const DashboardScreen(),
+    };
+    Navigator.of(featureContext).pushReplacement(
+      MaterialPageRoute<void>(builder: (_) => screen),
+    );
   }
 
   Future<void> _logout() async {
@@ -42,10 +89,24 @@ class _DashboardScreenState extends State<DashboardScreen> {
     if (!mounted) return;
 
     Navigator.of(context).pushAndRemoveUntil(
-      MaterialPageRoute(builder: (_) => const LoginScreen()),
+      MaterialPageRoute(
+        builder: (_) => isCropWiseMobilePlatform
+            ? const WelcomeScreen()
+            : const LoginScreen(),
+      ),
       (_) => false,
     );
   }
+  void _openFeatureCard(_CardData data) {
+  if (isCropWiseMobilePlatform && data.mobileIndex != null) {
+    setState(() {
+      _mobileSelectedIndex = data.mobileIndex!;
+    });
+    return;
+  }
+
+  _open(data.screen);
+}
 
   void _open(Widget screen) {
     Navigator.push(
@@ -55,15 +116,67 @@ class _DashboardScreenState extends State<DashboardScreen> {
   }
 
   void _selectPage(int index, {bool inDrawer = false}) {
+    if (index < _dashboardPage || index > _recordsPage) return;
+
     if (inDrawer) {
       Navigator.pop(context);
     }
 
     if (!mounted) return;
 
+    // Crop Yield has no bottom navigation destination. Keep it as the
+    // existing pushed screen on mobile; the drawer itself has already closed.
+    if (inDrawer && index == _yieldPage) {
+      _open(const YieldPredictionScreen());
+      return;
+    }
+
     setState(() {
-      _selectedIndex = index;
+      if (inDrawer) {
+        _mobileSelectedIndex = switch (index) {
+          _dashboardPage => 0,
+          _climatePage => 1,
+          _productivityPage => 2,
+          _recordsPage => 5,
+          _ => _mobileSelectedIndex,
+        };
+      } else {
+        _selectedIndex = index;
+      }
     });
+    if (index == _climatePage) _loadClimateWhenSelected();
+  }
+
+  void _loadClimateWhenSelected() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _climateScreenKey.currentState?.loadAndSaveOnOpen();
+    });
+  }
+
+  void _selectSidebarDestination(
+    CropWiseDestination destination, {
+    required bool inDrawer,
+  }) {
+    switch (destination) {
+      case CropWiseDestination.dashboard:
+        _selectPage(_dashboardPage, inDrawer: inDrawer);
+        return;
+      case CropWiseDestination.climate:
+        _selectPage(_climatePage, inDrawer: inDrawer);
+        return;
+      case CropWiseDestination.productivity:
+        _selectPage(_productivityPage, inDrawer: inDrawer);
+        return;
+      case CropWiseDestination.cropYield:
+        _selectPage(_yieldPage, inDrawer: inDrawer);
+        return;
+      case CropWiseDestination.records:
+        _selectPage(_recordsPage, inDrawer: inDrawer);
+        return;
+      case CropWiseDestination.logout:
+        _logout();
+        return;
+    }
   }
 
   @override
@@ -88,8 +201,12 @@ class _DashboardScreenState extends State<DashboardScreen> {
                       index: _selectedIndex,
                       children: [
                         _buildDesktopMain(),
-                        const ClimateScreen(),
+                        ClimateScreen(
+                          key: _climateScreenKey,
+                          isActive: _selectedIndex == _climatePage,
+                        ),
                         const ProductivityScreen(),
+                        const YieldPredictionScreen(),
                         const ReportsScreen(),
                       ],
                     ),
@@ -100,124 +217,219 @@ class _DashboardScreenState extends State<DashboardScreen> {
           );
         }
 
+        if (isCropWiseMobilePlatform) {
+          return _buildMobileNavigationDashboard();
+        }
+
         return Scaffold(
           backgroundColor: _pageBg,
-          appBar: AppBar(
-            backgroundColor: _pageBg,
-            foregroundColor: _darkGreen,
-            elevation: 0,
-            title: const Text(
-              'CropWise',
-              style: TextStyle(fontWeight: FontWeight.bold),
-            ),
-          ),
-          drawer: Drawer(
-            backgroundColor: _sidebar,
-            child: SafeArea(
-              child: _buildSidebar(inDrawer: true),
-            ),
-          ),
+          appBar: _mobileSelectedIndex == 0
+              ? AppBar(
+                  backgroundColor: _pageBg,
+                  foregroundColor: _darkGreen,
+                  title: const Text('CropWise'),
+                )
+              : null,
+          drawer: isCropWiseMobilePlatform
+              ? null
+              : Drawer(
+                  backgroundColor: _sidebar,
+                  child: SafeArea(
+                    child: _buildSidebar(inDrawer: true),
+                  ),
+                ),
           body: IndexedStack(
-            index: _selectedIndex,
-            children: [
-              _buildMobileMain(),
-              const ClimateScreen(),
-              const ProductivityScreen(),
-              const ReportsScreen(),
-            ],
-          ),
+  index: _mobileSelectedIndex,
+  children: [
+    _buildMobileMain(),
+    ClimateScreen(
+      key: _climateScreenKey,
+      isActive: _mobileSelectedIndex == 1,
+    ),
+    const ProductivityScreen(),
+    const YieldPredictionScreen(), // Yield
+    const DecisionSupportScreen(), // Advice
+    const FarmsScreen(),
+    const ReportsScreen(), // Records
+    ProfileScreen(
+  onLogout: _logout,
+  isActive: _mobileSelectedIndex == 7,
+),
+  ],
+),
+          
+          bottomNavigationBar: NavigationBar(
+  selectedIndex: _mobileSelectedIndex,
+  onDestinationSelected: (index) {
+    setState(() => _mobileSelectedIndex = index);
+
+    if (index == _climatePage) {
+      _loadClimateWhenSelected();
+    }
+  },
+  destinations: const [
+    NavigationDestination(
+      icon: Icon(Icons.home_outlined),
+      selectedIcon: Icon(Icons.home),
+      label: 'Home',
+    ),
+    NavigationDestination(
+      icon: Icon(Icons.cloud_outlined),
+      selectedIcon: Icon(Icons.cloud),
+      label: 'Weather',
+    ),
+    NavigationDestination(
+      icon: Icon(Icons.agriculture_outlined),
+      selectedIcon: Icon(Icons.agriculture),
+      label: 'Crops',
+    ),
+    NavigationDestination(
+      icon: Icon(Icons.grass_outlined),
+      selectedIcon: Icon(Icons.grass),
+      label: 'Yield',
+    ),
+    NavigationDestination(
+      icon: Icon(Icons.lightbulb_outline),
+      selectedIcon: Icon(Icons.lightbulb),
+      label: 'Advice',
+    ),
+    NavigationDestination(
+      icon: Icon(Icons.grass_outlined),
+      selectedIcon: Icon(Icons.grass),
+      label: 'Farms',
+    ),
+    NavigationDestination(
+      icon: Icon(Icons.bar_chart_outlined),
+      selectedIcon: Icon(Icons.bar_chart),
+      label: 'Records',
+    ),
+    NavigationDestination(
+      icon: Icon(Icons.person_outline_rounded),
+      selectedIcon: Icon(Icons.person_rounded),
+      label: 'Profile',
+    ),
+  ],
+)
         );
       },
     );
   }
+
+  
+
+Widget _buildMobileNavigationDashboard() {
+  return Scaffold(
+    backgroundColor: _pageBg,
+    appBar: _mobileSelectedIndex == 0
+        ? AppBar(
+            backgroundColor: _pageBg,
+            foregroundColor: _darkGreen,
+title: const Text('CropWise'),          )
+        : null,
+    body: IndexedStack(
+      index: _mobileSelectedIndex,
+      children: [
+        _buildMobileMain(), // 0 - Home
+        MobileWeatherSection(
+          isActive: _mobileSelectedIndex == 1,
+        ), // 1 - Weather
+        const MobileProductivitySection(), // 2 - Crop
+        const MobileYieldSection(), // 3 - Yield
+        DecisionSupportScreen(
+          isActive: _mobileSelectedIndex == 4,
+        ), // 4 - Advice
+        const FarmsScreen(), // 5 - Farms
+        const ReportsScreen(), // 6 - Record History
+        ProfileScreen(
+          onLogout: _logout,
+          isActive: _mobileSelectedIndex == 7,
+        ), // 7 - Profile
+      ],
+    ),
+    bottomNavigationBar: MobileBottomNavigation(
+      entries: const [
+        MobileNavEntry(
+          label: 'Home',
+          icon: Icons.home_outlined,
+          selectedIcon: Icons.home,
+        ),
+        MobileNavEntry(
+          label: 'Weather',
+          icon: Icons.cloud_outlined,
+          selectedIcon: Icons.cloud,
+        ),
+        MobileNavEntry(
+          label: 'Crop',
+          icon: Icons.agriculture_outlined,
+          selectedIcon: Icons.agriculture,
+        ),
+        MobileNavEntry(
+          label: 'Yield',
+          icon: Icons.grass_outlined,
+          selectedIcon: Icons.grass,
+        ),
+        MobileNavEntry(
+          label: 'Advice',
+          icon: Icons.lightbulb_outline,
+          selectedIcon: Icons.lightbulb,
+        ),
+        MobileNavEntry(
+          label: 'Farms',
+          icon: Icons.landscape_outlined,
+          selectedIcon: Icons.landscape,
+        ),
+        MobileNavEntry(
+          label: 'Record History',
+          icon: Icons.history_outlined,
+          selectedIcon: Icons.history,
+        ),
+        MobileNavEntry(
+          label: 'Profile',
+          icon: Icons.person_outline_rounded,
+          selectedIcon: Icons.person_rounded,
+        ),
+      ],
+      selectedIndex: _mobileSelectedIndex,
+      compact: true,
+      minimumItemWidth: 62,
+      onSelected: (index) {
+        setState(() => _mobileSelectedIndex = index);
+
+        if (index == 1) {
+          _loadClimateWhenSelected();
+        }
+      },
+    ),
+  );
+}
+
 
   // ========================================
   // SIDEBAR
   // ========================================
 
   Widget _buildSidebar({bool inDrawer = false}) {
-    void go(int index) {
-      _selectPage(index, inDrawer: inDrawer);
-    }
-
-    return Container(
-      decoration: BoxDecoration(
-        color: _sidebar,
-        borderRadius: inDrawer
-            ? null
-            : const BorderRadius.only(
-                topRight: Radius.circular(24),
-                bottomRight: Radius.circular(24),
-              ),
-      ),
-      padding: const EdgeInsets.fromLTRB(18, 24, 18, 24),
-      child: SingleChildScrollView(
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const Padding(
-              padding: EdgeInsets.symmetric(horizontal: 18),
-              child: Text(
-                'CropWise',
-                style: TextStyle(
-                  color: Colors.white,
-                  fontSize: 26,
-                  fontWeight: FontWeight.w600,
-                  letterSpacing: -0.4,
-                ),
-              ),
-            ),
-            const SizedBox(height: 6),
-            const Padding(
-              padding: EdgeInsets.symmetric(horizontal: 18),
-              child: Text(
-                'Smart Climate Insights, Better Crop Decisions',
-                style: TextStyle(
-                  color: Color(0xFFCFE0D2),
-                  fontSize: 12,
-                ),
-              ),
-            ),
-            const SizedBox(height: 56),
-
-            _NavItem(
-              label: 'Dashboard',
-              active: _selectedIndex == 0,
-              activeColor: _sidebarActive,
-              onTap: () => go(0),
-            ),
-
-            _NavItem(
-              label: 'Climate Monitoring',
-              active: _selectedIndex == 1,
-              activeColor: _sidebarActive,
-              onTap: () => go(1),
-            ),
-
-            _NavItem(
-              label: 'Crop Productivity',
-              active: _selectedIndex == 2,
-              activeColor: _sidebarActive,
-              onTap: () => go(2),
-            ),
-
-            _NavItem(
-              label: 'Weather & Crop Productivity Records History',
-              active: _selectedIndex == 3,
-              activeColor: _sidebarActive,
-              onTap: () => go(3),
-            ),
-
-            const SizedBox(height: 10),
-
-            _NavItem(
-              label: 'Log Out',
-              activeColor: _sidebarActive,
-              onTap: _logout,
-            ),
-          ],
-        ),
-      ),
+    final active = inDrawer
+        ? switch (_mobileSelectedIndex) {
+            0 => CropWiseDestination.dashboard,
+            1 => CropWiseDestination.climate,
+            2 => CropWiseDestination.productivity,
+            5 => CropWiseDestination.records,
+            _ => null,
+          }
+        : switch (_selectedIndex) {
+            _dashboardPage => CropWiseDestination.dashboard,
+            _climatePage => CropWiseDestination.climate,
+            _productivityPage => CropWiseDestination.productivity,
+            _yieldPage => CropWiseDestination.cropYield,
+            _recordsPage => CropWiseDestination.records,
+            _ => null,
+          };
+    return CropWiseSidebar(
+      inDrawer: inDrawer,
+      activeDestination: active,
+      onDestinationSelected: (destination) =>
+          _selectSidebarDestination(destination, inDrawer: inDrawer),
     );
   }
 
@@ -262,28 +474,8 @@ class _DashboardScreenState extends State<DashboardScreen> {
 
                   if (store.farms.isNotEmpty)
                     LayoutBuilder(
-                      builder: (context, constraints) {
-                        final cardWidth =
-                            (constraints.maxWidth - 44) / 3;
-
-                        return Row(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            for (var i = 0; i < _cards.length; i++) ...[
-                              if (i > 0) const SizedBox(width: 22),
-                              SizedBox(
-                                width: cardWidth,
-                                child: _FeatureCard(
-                                  data: _cards[i],
-                                  height: 400,
-                                  titleSize: 30,
-                                  onTap: () => _selectPage(i + 1),
-                                ),
-                              ),
-                            ],
-                          ],
-                        );
-                      },
+                      builder: (context, constraints) =>
+                          _featureGrid(constraints.maxWidth),
                     ),
                 ],
               );
@@ -329,20 +521,15 @@ class _DashboardScreenState extends State<DashboardScreen> {
                 padding: const EdgeInsets.fromLTRB(20, 8, 20, 24),
                 children: [
                   _buildHeader(large: false),
-                  const SizedBox(height: 20),
+                  const SizedBox(height: 12),
 
                   ..._buildStoreSection(),
 
                   if (store.farms.isNotEmpty)
-                    for (var i = 0; i < _cards.length; i++) ...[
-                      _FeatureCard(
-                        data: _cards[i],
-                        height: 230,
-                        titleSize: 24,
-                        onTap: () => _selectPage(i + 1),
-                      ),
-                      const SizedBox(height: 16),
-                    ],
+                    LayoutBuilder(
+                      builder: (context, constraints) =>
+                          _featureGrid(constraints.maxWidth),
+                    ),
 
                   const SizedBox(height: 8),
                 ],
@@ -354,24 +541,83 @@ class _DashboardScreenState extends State<DashboardScreen> {
     );
   }
 
+  
+Widget _featureGrid(double width) {
+  final isSmallPhone = width < 360;
+  final isPhone = width < 620;
+
+  final columns = isPhone ? 2 : width >= 1050 ? 3 : 2;
+
+  final spacing = isSmallPhone ? 8.0 : isPhone ? 10.0 : 18.0;
+
+  final cardHeight = isPhone
+      ? (isSmallPhone ? 118.0 : 132.0)
+      : 350.0;
+
+  return GridView.builder(
+    shrinkWrap: true,
+    physics: const NeverScrollableScrollPhysics(),
+    itemCount: _cards.length,
+    gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
+      crossAxisCount: columns,
+      crossAxisSpacing: spacing,
+      mainAxisSpacing: spacing,
+      mainAxisExtent: cardHeight,
+    ),
+    itemBuilder: (context, index) {
+  if (isPhone) {
+    return _MobileFeatureTile(
+      data: _cards[index],
+      onTap: () => _openFeatureCard(_cards[index]),
+    );
+  }
+
+  return _FeatureCard(
+    data: _cards[index],
+    height: cardHeight,
+    titleSize: 26,
+    onTap: () => _openFeatureCard(_cards[index]),
+  );
+},
+  );
+}
+
+
   // ========================================
   // SHARED HEADER
   // ========================================
 
   Widget _buildHeader({required bool large}) {
-    final name = Session.instance.user?.fullName ?? 'Farmer';
+  final name = Session.instance.user?.fullName ?? 'Farmer';
 
-    return Column(
+  return Container(
+    padding: const EdgeInsets.all(16),
+    decoration: BoxDecoration(
+      color: const Color(0xEEF5F8EE),
+      borderRadius: BorderRadius.circular(16),
+      border: Border.all(
+        color: const Color(0xFFD5E5D3),
+        width: 1,
+      ),
+      boxShadow: const [
+        BoxShadow(
+          color: Color(0x18000000),
+          blurRadius: 8,
+          offset: Offset(0, 3),
+        ),
+      ],
+    ),
+    child: Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(
           'Welcome back, $name!',
           style: TextStyle(
-            fontSize: large ? 40 : 25,
-            height: large ? 1.15 : 1.2,
-            fontWeight: FontWeight.bold,
-            color: _darkGreen,
+            fontSize: large ? 40 : 26,
+            fontWeight: FontWeight.w800,
+            color: const Color(0xFF124B30),
             letterSpacing: -0.6,
+            height: 1.2,
           ),
         ),
         const SizedBox(height: 8),
@@ -379,14 +625,15 @@ class _DashboardScreenState extends State<DashboardScreen> {
           'Here’s an overview of your farm insights and tools.',
           style: TextStyle(
             fontSize: large ? 19 : 14,
-            fontWeight: FontWeight.w500,
-            color: _mutedText,
+            fontWeight: FontWeight.w600,
+            color: const Color(0xFF354D3C),
+            height: 1.4,
           ),
         ),
       ],
-    );
-  }
-
+    ),
+  );
+}
   // ========================================
   // FARM SECTION
   // ========================================
@@ -454,6 +701,7 @@ class _DashboardScreenState extends State<DashboardScreen> {
       asset: 'assets/images/climate_monitoring.png',
       variant: 0,
       screen: ClimateScreen(),
+      mobileIndex: 1,
     ),
     _CardData(
       title: 'Crop Productivity',
@@ -462,68 +710,28 @@ class _DashboardScreenState extends State<DashboardScreen> {
       asset: 'assets/images/crop_productivity.png',
       variant: 1,
       screen: ProductivityScreen(),
+      mobileIndex: 2,
+    ),
+      _CardData(
+      title: 'Crop Yield Prediction',
+      description:
+          'Predict your crop yield using saved farm climate data.',
+      asset: 'assets/images/crop_yield.png',
+      variant: 3,
+      screen: YieldPredictionScreen(),
+      mobileIndex: 3,
     ),
     _CardData(
-      title: 'Weather & Crop Productivity Records History',
+      title: 'Records History',
       description:
-          'View past weather data\nand crop productivity records\nfor easy monitoring.',
+          'View your saved weather, crop productivity, and yield prediction records for easy monitoring.',
       asset:
           'assets/images/weather&crop_productivity_record_history.png',
       variant: 2,
       screen: ReportsScreen(),
+      mobileIndex: 6,
     ),
   ];
-}
-
-// ========================================
-// NAV ITEM
-// ========================================
-
-class _NavItem extends StatelessWidget {
-  final String label;
-  final bool active;
-  final Color activeColor;
-  final VoidCallback onTap;
-
-  const _NavItem({
-    required this.label,
-    required this.activeColor,
-    required this.onTap,
-    this.active = false,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.only(bottom: 6),
-      child: Material(
-        color: active ? activeColor : Colors.transparent,
-        borderRadius: BorderRadius.circular(10),
-        child: InkWell(
-          borderRadius: BorderRadius.circular(10),
-          onTap: onTap,
-          child: Container(
-            width: double.infinity,
-            padding: const EdgeInsets.symmetric(
-              horizontal: 18,
-              vertical: 17,
-            ),
-            child: Text(
-              label,
-              style: TextStyle(
-                color: active
-                    ? Colors.white
-                    : const Color(0xFFDCEBDD),
-                fontSize: 16,
-                fontWeight:
-                    active ? FontWeight.w600 : FontWeight.w500,
-              ),
-            ),
-          ),
-        ),
-      ),
-    );
-  }
 }
 
 // ========================================
@@ -536,6 +744,7 @@ class _CardData {
   final String asset;
   final int variant;
   final Widget screen;
+  final int? mobileIndex;
 
   const _CardData({
     required this.title,
@@ -543,6 +752,7 @@ class _CardData {
     required this.asset,
     required this.variant,
     required this.screen,
+    this.mobileIndex,
   });
 }
 
@@ -592,7 +802,9 @@ class _FeatureCard extends StatelessWidget {
                               ? Icons.cloud_outlined
                               : data.variant == 1
                                   ? Icons.agriculture
-                                  : Icons.history,
+                                  : data.variant == 3
+                                      ? Icons.grass
+                                      : Icons.history,
                           size: 50,
                           color: const Color(0xFF124B30),
                         ),
@@ -616,20 +828,70 @@ class _FeatureCard extends StatelessWidget {
                 const SizedBox(height: 10),
 
                 Expanded(
-                  child: SingleChildScrollView(
-                    child: Text(
-                      data.description.replaceAll('\n', ' '),
-                      style: const TextStyle(
-                        fontSize: 15,
-                        height: 1.5,
-                        fontWeight: FontWeight.w500,
-                        color: Color(0xFF52745C),
-                      ),
+                  child: Text(
+                    data.description.replaceAll('\n', ' '),
+                    maxLines: 4,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 15,
+                      height: 1.5,
+                      fontWeight: FontWeight.w500,
+                      color: Color(0xFF52745C),
                     ),
                   ),
                 ),
               ],
             ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+class _MobileFeatureTile extends StatelessWidget {
+  const _MobileFeatureTile({required this.data, required this.onTap});
+
+  final _CardData data;
+  final VoidCallback onTap;
+
+  @override
+  Widget build(BuildContext context) {
+    final icon = data.variant == 0
+        ? Icons.cloud_outlined
+        : data.variant == 1
+            ? Icons.agriculture_outlined
+            : data.variant == 3
+                ? Icons.grass_outlined
+                : Icons.history_rounded;
+    return Material(
+      color: const Color(0xE8F5F8EE),
+      borderRadius: BorderRadius.circular(18),
+      clipBehavior: Clip.antiAlias,
+      child: InkWell(
+        onTap: onTap,
+        child: Padding(
+          padding: const EdgeInsets.all(14),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(icon, size: 30, color: _DashboardScreenState._darkGreen),
+              const SizedBox(height: 10),
+              Text(
+                data.title.replaceAll('\n', ' '),
+                maxLines: 2,
+                overflow: TextOverflow.ellipsis,
+                style: const TextStyle(
+                  fontSize: 14,
+                  height: 1.15,
+                  fontWeight: FontWeight.w700,
+                  color: Color(0xFF124B30),
+                ),
+              ),
+              const SizedBox(height: 4),
+              const Icon(Icons.arrow_forward_rounded, size: 16, color: Color(0xFF52745C)),
+            ],
           ),
         ),
       ),

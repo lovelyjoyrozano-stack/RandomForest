@@ -1,6 +1,7 @@
 
 
 import 'package:flutter/material.dart';
+import 'package:flutter/foundation.dart';
 
 import '../core/api_client.dart';
 import '../core/session.dart';
@@ -9,6 +10,7 @@ import '../models/models.dart';
 import 'dashboard_screen.dart';
 import 'register_screen.dart';
 import 'forgot_password_screen.dart';
+import 'welcome_screen.dart';
 
 class LoginScreen extends StatefulWidget {
   final bool sessionExpired;
@@ -132,6 +134,13 @@ class _LoginScreenState extends State<LoginScreen> {
     );
   }
 
+  void _returnToWelcome() {
+    Navigator.of(context).pushAndRemoveUntil(
+      MaterialPageRoute<void>(builder: (_) => const WelcomeScreen()),
+      (_) => false,
+    );
+  }
+
 
 @override
 Widget build(BuildContext context) {
@@ -166,9 +175,11 @@ Widget build(BuildContext context) {
               final isWide = constraints.maxWidth >= 800;
 
               return SingleChildScrollView(
-                padding: EdgeInsets.symmetric(
-                  horizontal: isWide ? 40 : (constraints.maxWidth < 380 ? 12 : 20),
-                  vertical: 24,
+                padding: EdgeInsets.fromLTRB(
+                  isWide ? 40 : 20,
+                  isWide ? 24 : 76,
+                  isWide ? 40 : 20,
+                  24,
                 ),
                 child: ConstrainedBox(
                   constraints: BoxConstraints(
@@ -218,13 +229,33 @@ Widget build(BuildContext context) {
             },
           ),
         ),
+
+        // Keep the control above the full-screen scroll view so it receives taps.
+        if (!kIsWeb &&
+            (defaultTargetPlatform == TargetPlatform.android ||
+                defaultTargetPlatform == TargetPlatform.iOS))
+          Positioned(
+            top: 0,
+            left: 4,
+            child: SafeArea(
+              child: Material(
+                color: const Color(0xAAFFFFFF),
+                shape: const CircleBorder(),
+                child: IconButton(
+                  tooltip: 'Back to Welcome',
+                  onPressed: _returnToWelcome,
+                  icon: const Icon(Icons.arrow_back_rounded, color: _darkGreen),
+                ),
+              ),
+            ),
+          ),
       ],
     ),
   );
 }
   Widget _buildFormCard() {
     return Container(
-      padding: const EdgeInsets.all(28),
+      padding: EdgeInsets.all(MediaQuery.sizeOf(context).width < 360 ? 20 : 26),
       decoration: BoxDecoration(
         color: Colors.white,
         borderRadius: BorderRadius.circular(22),
